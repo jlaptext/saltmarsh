@@ -1,0 +1,17 @@
+{
+  "name": "Ghosts of Saltmarsh — AI Dungeon Master",
+  "short_name": "Saltmarsh",
+  "description": "Two-player D&D with an AI Dungeon Master.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0a1317",
+  "theme_color": "#0a1317",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

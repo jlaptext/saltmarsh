@@ -1,0 +1,4 @@
+# Local demo mode. Live Workers AI uses the binding, not an API key.
+MOCK_AI=1
+ALLOWED_ORIGINS=*
+# ACCESS_CODE=

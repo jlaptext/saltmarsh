@@ -1,0 +1,45 @@
+# Cloudflare Worker for the Saltmarsh AI Dungeon Master.
+# Deploy: npx wrangler deploy   (see ../docs/INSTALL.md)
+name = "saltmarsh-dm"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+[[durable_objects.bindings]]
+name = "CAMPAIGN"
+class_name = "CampaignRoom"
+
+[[durable_objects.bindings]]
+name = "DIRECTORY"
+class_name = "Directory"
+
+# SQLite-backed Durable Objects work on the Workers FREE plan.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CampaignRoom", "Directory"]
+
+[ai]
+binding = "AI"
+
+[vars]
+# Set to your GitHub Pages ORIGIN (no repository path), plus localhost for testing.
+ALLOWED_ORIGINS = "https://jlaptext.github.io,http://localhost:8080"
+DM_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+SUMMARY_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+MAX_OUTPUT_TOKENS = "1200"
+# Estimated gross USD before Cloudflare's free allocation; resets at midnight UTC.
+MAX_AI_CALLS_PER_DAY = "200"
+DAILY_BUDGET_USD = "0.75"
+GLOBAL_MAX_AI_CALLS_PER_DAY = "250"
+GLOBAL_DAILY_BUDGET_USD = "1.00"
+MAX_CAMPAIGNS_PER_DAY = "5"
+# USD per million tokens; update alongside model IDs.
+PRICE_DM_IN = "0.293"
+PRICE_DM_OUT = "2.253"
+PRICE_SUMMARY_IN = "0.293"
+PRICE_SUMMARY_OUT = "2.253"
+MOCK_AI = "0"
+# No AI API key required. Set ACCESS_CODE as a Worker secret to protect campaign creation.

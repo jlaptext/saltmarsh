@@ -1,0 +1,19 @@
+# OPTIONAL: test and deploy the Cloudflare Worker from GitHub (manual trigger).
+# Requires repository secrets CLOUDFLARE_API_TOKEN (Edit Workers template) and CLOUDFLARE_ACCOUNT_ID.
+# Workers AI uses the native binding. ACCESS_CODE stays in Cloudflare secrets.
+name: Deploy worker
+on: { workflow_dispatch: {} }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: worker } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci || npm install
+      - run: npm test
+      - run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

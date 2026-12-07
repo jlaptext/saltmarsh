@@ -1,0 +1,9 @@
+node_modules/
+.wrangler/
+worker/.dev.vars
+.dev.vars
+*.log
+.DS_Store
+Thumbs.db
+
+worker/wrangler.mock.toml

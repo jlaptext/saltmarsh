@@ -1,0 +1,11 @@
+This work includes material taken from the System Reference Document 5.1 ("SRD 5.1") by Wizards of the Coast LLC,
+available at https://dnd.wizards.com/resources/systems-reference-document. The SRD 5.1 is licensed under the
+Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.
+
+Rules descriptions in frontend/js/rules/ are condensed summaries of SRD 5.1 content. The backgrounds Dockhand, Smuggler,
+Fisher, Town Watch, Wandering Scholar, Noble Exile and Marsh Hermit, the campaign outline in worker/src/campaign.js,
+and all artwork, music and sound are original to this project.
+
+"Dungeons & Dragons", "D&D" and "Ghosts of Saltmarsh" are trademarks of Wizards of the Coast LLC. This project is an
+unofficial fan work, is not affiliated with or endorsed by Wizards of the Coast, and contains no text from the published
+Ghosts of Saltmarsh adventure. Users may privately supply their own legally obtained reference notes.

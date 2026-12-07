@@ -1,0 +1,20 @@
+{
+  "name": "saltmarsh-dm-worker",
+  "version": "1.0.0",
+  "description": "Cloudflare Worker backend for the Ghosts of Saltmarsh AI Dungeon Master",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "deploy": "wrangler deploy",
+    "test": "node test/rules.test.mjs && node test/dm.test.mjs",
+    "test:e2e": "node test/e2e.mjs http://127.0.0.1:8787"
+  },
+  "license": "ISC",
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  },
+  "private": true,
+  "type": "module"
+}
