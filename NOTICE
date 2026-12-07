@@ -9,3 +9,12 @@ and all artwork, music and sound are original to this project.
 "Dungeons & Dragons", "D&D" and "Ghosts of Saltmarsh" are trademarks of Wizards of the Coast LLC. This project is an
 unofficial fan work, is not affiliated with or endorsed by Wizards of the Coast, and contains no text from the published
 Ghosts of Saltmarsh adventure. Users may privately supply their own legally obtained reference notes.
+
+frontend/js/rules/expansions.js names options from the Player's Handbook (2014), Tasha's Cauldron of Everything
+(Wizards of the Coast) and Grim Hollow: The Player's Guide (Ghostfire Gaming) with brief functional summaries written for
+this project. It reproduces no text from those books. "Grim Hollow" is a trademark of Ghostfire Gaming; this project is not
+affiliated with or endorsed by Ghostfire Gaming.
+
+frontend/js/rules/saltmarsh.js and ships.js summarize Player's Handbook backgrounds and Ghosts of Saltmarsh backgrounds,
+ship rules and magic items as game mechanics in this project's own words. worker/src/content/book.js (private, not
+distributed, excluded from the repository) holds the host's personal campaign digest. No book text is reproduced.

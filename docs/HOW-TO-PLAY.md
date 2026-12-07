@@ -43,6 +43,29 @@ Ask the DM ("We take a short rest in the cellar"). If it's safe, the DM grants i
 ### Leveling up
 When you have enough XP (or reach a story milestone), a 🎉 badge appears on **Hero**. Tap **Level up** to pick HP (roll or average), new features, spells, ability score increases and more.
 
+### Battle Master maneuvers
+Battle Masters get **superiority dice** (shown as pips on the Hero tab), which come back after a short or long rest.
+- **When attacking:** pick a maneuver in the attack panel (Trip, Menacing, Pushing…). Some maneuvers, like **Feinting Attack** or **Rally**, are their own buttons under Features.
+- **Precision Attack:** offered automatically when a die could turn your miss into a hit.
+- **Riposte, Parry and Brace:** trigger on their own if you switch them on in the Hero tab.
+- **Check maneuvers:** when the DM asks for a matching skill check (Tactical Assessment, Commanding Presence), tick the maneuver before rolling.
+
+### Your ship
+Once the DM gives the party a ship, it appears in the **Party** tab.
+- **Officers:** assign a captain, first mate, bosun, quartermaster, surgeon and cook. Each can be one of you or an NPC. Only the captain is required, but every empty role automatically fails its part of a hazard check.
+- **At sea:** the server rolls storms, fog, fires, infestations, crew quarrels and whirlpools for every officer (using that character's real skills and tools) and for the crew. You'll see every roll in the story.
+- **Your actions:** the bosun can lead daily repairs and the first mate can raise morale. A **Shipwright** can patch the hull once until the ship is repaired ashore.
+- **Crew quality** goes up with shore leave and good leadership and down with hardship. Below 0, the captain must keep the crew from mutiny.
+
+### Saltmarsh ties
+Most backgrounds let you pick a connection to Saltmarsh, such as a council member you know, your favorite tavern, or a secret you stumbled on. You only see the short label. The DM knows the details and will bring them into the story.
+
+### Bringing your own character
+- **Import:** Create your character → **Import a character file** loads a saved .json. Review every step before saving.
+- **Export:** Hero → **Export character file** saves your hero to reuse in another campaign.
+- **Private notes for the DM** (Personality step): hooks, secrets and things you'd like woven in. Only you and the AI DM see them. The DM is told never to reveal secrets early or decide what your character does.
+- **Customizing Your Origin** (if the host allows it) lets you move your racial ability bonuses and swap racial skills.
+
 ### Other tabs
 - **Hero:** your sheet. Tap any number for a plain-language explanation. Tap a skill to make a quick self-roll.
 - **Pack:** equip gear, use potions, give items to your partner, use the party stash, buy and sell when a merchant is open, and attune magic items.
@@ -50,7 +73,7 @@ When you have enough XP (or reach a story milestone), a 🎉 badge appears on **
 - **Map:** places reveal themselves as you discover them. The red ring is where you are.
 - **Journal:** quests, clues, people you've met, private notes, the searchable story so far, and "Previously on…" recaps.
 - **Party:** table-talk chat the DM doesn't read, your partner's sheet, companions and your ship.
-- **Settings:** text size, sound, read-aloud narration, difficulty, tone, narration length, rules language, invites, device transfer, backups.
+- **Settings:** text size, sound, read-aloud narration, difficulty, tone, narration length, rules language, invites, device transfer, backups, and (host only) **sourcebooks & optional rules**.
 
 ## Tips for new players
 - Describe *what you want to achieve* as well as *how*: "I distract the guard so Marin can sneak past."

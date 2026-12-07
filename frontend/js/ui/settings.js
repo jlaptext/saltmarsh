@@ -2,6 +2,7 @@
 import { esc, toast, modal, confirmBox, promptBox } from './dom.js';
 import { prefs, setPref, transferLink, inviteLink, workerUrl, removeSession } from '../app.js';
 import { applyVolumes, voices, speak } from './audio.js';
+import { SOURCES, OPTIONAL_RULES, normalizeSources, normalizeOptional } from '../rules/sources.js';
 
 let A, el, refs = null;
 export function mount(root, app) { A = app; el = root; draw(); if (app.state.players[app.you]?.host) app.send({ t: 'ref_list' }); }
@@ -24,6 +25,9 @@ function draw() {
     <label class="f">Leveling</label>${seg('leveling', [['xp', 'Experience points'], ['milestone', 'Milestones']], s.leveling)}
     <label class="f">Rules language</label>${seg('rules', [['beginner', 'Beginner-friendly'], ['traditional', 'Tabletop terms']], s.rules)}
     ${sw('showDCs', s.showDCs, 'Show difficulty numbers (DCs) on rolls')}</div>
+  <div class="panel"><h3>📚 Sourcebooks &amp; optional rules ${host ? '' : '<span class="tiny muted">(host decides)</span>'}</h3><p class="small muted">Only 2014 5e rules are used. Turning a book off hides its options for new characters and level-ups; existing characters keep what they have.</p>
+    ${Object.entries(SOURCES).map(([k, src]) => { const on = normalizeSources(s.sources)[k]; return `<div class="toggle"><span><span class="small">${esc(src.name)}</span><div class="tiny muted">${esc(src.edition)}${src.license ? ' · ' + esc(src.license) : ''}</div></span><button class="switch ${on ? 'on' : ''}" ${host && !src.locked ? `data-src="${k}"` : 'disabled style="opacity:.5"'} aria-label="${esc(src.name)}"></button></div>`; }).join('')}
+    <label class="f">Optional rules</label>${Object.entries(OPTIONAL_RULES).map(([k, r]) => { const on = normalizeOptional(s.optional)[k]; return `<div class="toggle"><span><span class="small">${esc(r.name)}</span><div class="tiny muted">${esc(r.desc)}</div></span><button class="switch ${on ? 'on' : ''}" ${host ? `data-opt="${k}"` : 'disabled style="opacity:.5"'} aria-label="${esc(r.name)}"></button></div>`; }).join('')}</div>
   <div class="panel"><h3>🔗 Invite &amp; devices</h3><p class="small muted">Room code <b class="gold">${esc(st.code)}</b> lets your friend join an empty seat.</p>
     <div class="col"><button class="btn" id="invite">📤 Share invite link</button><button class="btn ghost" id="transfer">📲 Move my seat to another device</button>${host && st.players.p2 ? '<button class="btn ghost small" id="freeseat">Free seat 2 (let player 2 rejoin with the code)</button>' : ''}</div></div>
   ${host ? `<div class="panel"><h3>📚 Campaign reference (host only)</h3><p class="small muted">Paste or upload your own legally obtained notes for the adventure (for example, your summaries from the <i>Ghosts of Saltmarsh</i> book). The DM searches them every turn. They're stored only in this campaign and are never shown to the other player.</p>
@@ -45,6 +49,8 @@ function draw() {
   $('#testv')?.addEventListener('click', () => speak('The fog rolls in over Saltmarsh, and somewhere on the cliffs, a ghostly light flickers.'));
   el.querySelectorAll('[data-set]').forEach(b => b.onclick = () => A.send({ t: 'settings', settings: { [b.dataset.set]: b.dataset.v } }));
   $('#showDCs').onclick = () => A.send({ t: 'settings', settings: { showDCs: !s.showDCs } });
+  el.querySelectorAll('[data-src]').forEach(b => b.onclick = () => A.send({ t: 'settings', settings: { sources: { [b.dataset.src]: !b.classList.contains('on') } } }));
+  el.querySelectorAll('[data-opt]').forEach(b => b.onclick = () => A.send({ t: 'settings', settings: { optional: { [b.dataset.opt]: !b.classList.contains('on') } } }));
   $('#invite').onclick = async () => { const url = inviteLink(st.code); try { if (navigator.share) await navigator.share({ title: 'Join my D&D campaign', text: `Room code ${st.code}`, url }); else { await navigator.clipboard.writeText(url); toast('Invite link copied'); } } catch {} };
   $('#transfer').onclick = () => { const link = transferLink(A.session); modal(`<h2>Move to another device</h2><p class="small">Open this secret link on your other phone or computer to continue as <b>${esc(A.me?.name || 'you')}</b>. Anyone with this link can play your character — don't share it.</p><textarea rows="4" readonly>${esc(link)}</textarea><button class="btn gold block" id="cp" style="margin-top:8px">Copy link</button>`).el.querySelector('#cp').onclick = () => navigator.clipboard.writeText(link).then(() => toast('Copied')); };
   $('#freeseat')?.addEventListener('click', async () => { if (await confirmBox('Free seat 2? Player 2 will be disconnected and can rejoin with the room code (their character is kept).', 'Free seat')) A.send({ t: 'free_seat' }); });

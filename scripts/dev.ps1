@@ -4,6 +4,7 @@ param([switch]$RealAI)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Push-Location (Join-Path $Root 'worker')
+node src/content/ensure-book.mjs  # private book content is optional
 npm install --no-fund --no-audit | Out-Null
 if (-not (Test-Path .dev.vars)) { Copy-Item .dev.vars.example .dev.vars }
 $vars = Get-Content .dev.vars -Raw

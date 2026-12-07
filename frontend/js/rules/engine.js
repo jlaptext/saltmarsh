@@ -1,6 +1,9 @@
 // Deterministic D&D 5e rules engine shared by server (authoritative) and client (previews).
 // All randomness flows through an injected rng(n) -> integer in [1, n].
-import { ABILITIES, SKILLS, RACES, CLASSES, BACKGROUNDS, FULL_SLOTS, PACT_SLOTS, XP_LEVELS, XP_THRESHOLDS, ASI_LEVELS, STANDARD_ARRAY, POINT_BUY_COST, POINT_BUY_BUDGET, DRAGON_ANCESTRIES, FIGHTING_STYLES, FIGHTING_STYLE_OPTIONS, INVOCATIONS, INVOCATIONS_KNOWN, METAMAGIC, LANGUAGES, CONDITIONS } from './data.js';
+import { ABILITIES, SKILLS, RACES, CLASSES, BACKGROUNDS, FULL_SLOTS, PACT_SLOTS, XP_LEVELS, XP_THRESHOLDS, ASI_LEVELS, STANDARD_ARRAY, POINT_BUY_COST, POINT_BUY_BUDGET, DRAGON_ANCESTRIES, FIGHTING_STYLES, FIGHTING_STYLE_OPTIONS, INVOCATIONS, INVOCATIONS_KNOWN, METAMAGIC, LANGUAGES, CONDITIONS, FEATS } from './data.js';
+import { MANEUVERS, ARTISAN_TOOLS, sizeRank } from './expansions.js';
+import { allowed, optionOn, SOURCES } from './sources.js';
+import { validateBackgroundChoices, backgroundEquipment } from './saltmarsh.js';
 import { ITEMS, WEAPONS, ARMOR, PACKS, STARTING_EQUIPMENT } from './items.js';
 import { SPELLS, spellsForClass } from './spells.js';
 
@@ -68,14 +71,59 @@ export function hasProp(w, p) { return (w.props || '').includes(p); }
 export function finalAbilities(ch) {
   const out = {}; const race = RACES[ch.race] || {}; const sub = race.subraces?.[ch.subrace] || {};
   for (const a of ABILITIES) {
-    let v = (ch.base?.[a] ?? 10) + (race.asi?.[a] || 0) + (sub.asi?.[a] || 0);
-    if (race.asiChoice && (ch.raceAsiChoice || []).includes(a)) v += 1;
+    let v = ch.base?.[a] ?? 10;
+    if (ch.customOrigin?.asi) v += ch.customOrigin.asi[a] || 0;
+    else { v += (race.asi?.[a] || 0) + (sub.asi?.[a] || 0); if (race.asiChoice && (ch.raceAsiChoice || []).includes(a)) v += 1; }
     for (const inc of ch.asi || []) v += inc?.[a] || 0;
     for (const it of ch.inventory || []) { const info = itemInfo(it); if (info.setAbility?.[a] && (it.attuned || !info.attunement) && it.equipped) v = Math.max(v, info.setAbility[a]); }
+    const loss = ch.abilityLoss?.[a] || 0; if (loss) v = Math.max(3, v - loss); // disease drain (bluerot)
     out[a] = clamp(v, 1, ch.uncapped ? 30 : 20);
   }
   return out;
 }
+
+// The racial ability bonuses a character's race grants, as a sorted list of values (e.g. [2, 1]). Used by Customizing Your Origin.
+export function raceAsiValues(ch) {
+  const race = RACES[ch.race] || {}; const sub = race.subraces?.[ch.subrace] || {}; const vals = [];
+  for (const a of ABILITIES) { const v = (race.asi?.[a] || 0) + (sub.asi?.[a] || 0); if (v) vals.push(v); }
+  for (let i = 0; i < (race.asiChoice || 0); i++) vals.push(1);
+  return vals.sort((x, y) => y - x);
+}
+export function raceSkills(ch) { const race = RACES[ch.race] || {}; return (race.skills || []).map(s => ch.customOrigin?.skillSwap?.[s] || s); }
+export function raceMech(ch) { return RACES[ch.race]?.mech || { creatureType: 'humanoid' }; }
+export function sizeOf(ch) { return RACES[ch.race]?.size || 'Medium'; }
+// Advantage on a saving throw from racial traits. ctx: {cond, dmgType, reason}
+export function racialSaveAdvantage(ch, { cond, dmgType, reason = '' } = {}) {
+  const adv = raceMech(ch).saveAdvVs || [];
+  if (cond && adv.includes(cond)) return true;
+  if (adv.includes('poison') && (dmgType === 'poison' || /poison/i.test(reason))) return true;
+  if (adv.includes('poisoned') && /poisoned|poison/i.test(reason) && !dmgType) return true;
+  return false;
+}
+// Rounds a character can hold their breath (PHB: 1 + CON mod minutes, min 30 seconds). Infinity if they don't breathe.
+export function itemGrants(ch) { const g = { swim: 0, darkvision: 0, waterBreathing: false }; for (const it of ch.inventory || []) { const info = itemInfo(it); if (!info.grants || (info.attunement ? !it.attuned : !it.equipped)) continue; g.swim = Math.max(g.swim, info.grants.swim || 0); g.darkvision = Math.max(g.darkvision, info.grants.darkvision || 0); if (info.grants.waterBreathing) g.waterBreathing = true; } return g; }
+export function breathRounds(ch) { if (raceMech(ch).noBreathe || hasEffect(ch, 'water_breathing') || itemGrants(ch).waterBreathing || (ch.diseases || []).includes('bluerot')) return Infinity; return Math.max(5, (1 + mod(finalAbilities(ch).con)) * 10); }
+export function suffocationRounds(ch) { return Math.max(1, mod(finalAbilities(ch).con)); }
+
+// ---- Battle Master / superiority dice
+export function superiority(ch) {
+  const L = ch.level || 1; const bm = ch.cls === 'fighter' && ch.subclass === 'battle_master' && L >= 3;
+  let count = bm ? (L >= 15 ? 6 : L >= 7 ? 5 : 4) : 0; const die = bm ? (L >= 18 ? 'd12' : L >= 10 ? 'd10' : 'd8') : 'd6';
+  if ((ch.feats || []).includes('martial_adept')) count += 1;
+  if ((ch.fightingStyles || []).includes('superior_technique')) count += 1;
+  return { count, die };
+}
+export function maneuversKnownCount(ch) {
+  const L = ch.level || 1; const bm = ch.cls === 'fighter' && ch.subclass === 'battle_master' && L >= 3;
+  let n = bm ? (L >= 15 ? 9 : L >= 10 ? 7 : L >= 7 ? 5 : 3) : 0;
+  if ((ch.feats || []).includes('martial_adept')) n += 2;
+  if ((ch.fightingStyles || []).includes('superior_technique')) n += 1;
+  return n;
+}
+export function maneuverDC(ch, ab = finalAbilities(ch)) { return 8 + profBonus(ch.level) + Math.max(mod(ab.str), mod(ab.dex)); }
+export function knowsManeuver(ch, k) { return (ch.maneuvers || []).includes(k) && superiority(ch).count > 0; }
+export function diceLeft(ch) { const s = superiority(ch); return Math.max(0, s.count - (ch.resources?.superiority_dice || 0)); }
+export function spendSuperiority(ch, rng) { if (diceLeft(ch) <= 0) return null; ch.resources.superiority_dice = (ch.resources.superiority_dice || 0) + 1; const die = superiority(ch).die; return { die, value: rollExpr('1' + die, rng).total }; }
 
 export function isProficientWeapon(ch, key, w) {
   const cls = CLASSES[ch.cls]; const race = RACES[ch.race] || {}; const sub = race.subraces?.[ch.subrace] || {};
@@ -125,6 +173,8 @@ export function domainSpells(ch) {
   if (sub?.domainSpells) for (const [lvl, list] of Object.entries(sub.domainSpells)) if (ch.level >= +lvl) out.push(...list);
   return out;
 }
+// Is this leveled spell cast from a racial resource rather than a spell slot?
+export function racialSpellResource(ch, spell) { return (RACES[ch.race]?.racialSpells || []).find(r => r.spell === spell) || null; }
 export function racialSpells(ch) {
   const race = RACES[ch.race] || {}; const out = [...(race.racialCantrips || [])];
   if (ch.raceCantrip) out.push(ch.raceCantrip);
@@ -141,9 +191,11 @@ export function castableSpells(ch) {
   }
   if (ch.race === 'tiefling' && ch.level >= 3) leveled.push('hellish_rebuke');
   if (ch.race === 'tiefling' && ch.level >= 5) leveled.push('darkness');
+  for (const rs of RACES[ch.race]?.racialSpells || []) leveled.push(rs.spell);
   return { cantrips: [...new Set(cantrips)].filter(k => SPELLS[k]), leveled: [...new Set(leveled)].filter(k => SPELLS[k] && SPELLS[k].l > 0) };
 }
 
+const titleOf = k => String(k).replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 export function resourcesMax(ch, ab = finalAbilities(ch)) {
   const L = ch.level; const r = {}; const c = ch.cls; const sub = ch.subclass;
   const add = (key, name, max, recharge, extra = {}) => { r[key] = { name, max, recharge, ...extra }; };
@@ -160,6 +212,8 @@ export function resourcesMax(ch, ab = finalAbilities(ch)) {
   if (ch.race === 'dragonborn') add('breath_weapon', 'Breath Weapon', 1, 'short');
   if (ch.race === 'half_orc') add('relentless', 'Relentless Endurance', 1, 'long');
   if (ch.race === 'tiefling' && L >= 3) add('infernal_legacy', 'Infernal Legacy spell', L >= 5 ? 2 : 1, 'long');
+  const sd = superiority(ch); if (sd.count) add('superiority_dice', 'Superiority Dice', sd.count, 'short', { die: sd.die });
+  for (const rs of RACES[ch.race]?.racialSpells || []) add(rs.resource, rs.resource === 'faerie_glamour' ? 'Faerie Glamour' : titleOf(rs.spell), 1, 'long', { spell: rs.spell, note: rs.note });
   return r;
 }
 
@@ -172,6 +226,7 @@ export function maxHp(ch, ab = finalAbilities(ch)) {
   if (ch.cls === 'sorcerer' && ch.subclass === 'draconic') hp += ch.level;
   if ((ch.exhaustion || 0) >= 4) hp = Math.floor(hp / 2);
   hp += ch.maxHpBonus || 0;
+  hp -= ch.hpMaxLoss || 0; // Drowned Forest spores, life drain, etc. (cleared by the server)
   return Math.max(1, hp);
 }
 
@@ -194,6 +249,7 @@ export function armorClass(ch, ab = finalAbilities(ch)) {
   if (hasEffect(ch, 'shield_of_faith')) base += 2;
   if (hasEffect(ch, 'shield')) base += 5;
   if (hasEffect(ch, 'haste')) base += 2;
+  for (const e of ch.effects || []) if (e.acBonus) base += e.acBonus;
   return base;
 }
 
@@ -210,7 +266,7 @@ export function speedOf(ch, ab = finalAbilities(ch)) {
 
 export function skillProfs(ch) {
   const race = RACES[ch.race] || {}; const bg = BACKGROUNDS[ch.background] || {};
-  return new Set([...(race.skills || []), ...(ch.raceSkills || []), ...(bg.skills || []), ...(ch.bgSkills || []), ...(ch.skills || []), ...(ch.bonusSkills || [])]);
+  return new Set([...raceSkills(ch), ...(ch.raceSkills || []), ...(bg.skills || []), ...(ch.bgSkills || []), ...(ch.skills || []), ...(ch.bonusSkills || []), ...(ch.featSkills || [])]);
 }
 
 export function checkBonus(ch, { skill, ability }, ab = finalAbilities(ch)) {
@@ -265,6 +321,7 @@ export function weaponAttacks(ch, ab = finalAbilities(ch)) {
     if (twoHandedGrip && w.vdmg) die = w.vdmg;
     if (monk) { const md = martialArtsDie(ch.level); if (key === 'unarmed' || averageExpr(md) > averageExpr(die)) die = md; }
     if (hasEffect(ch, 'shillelagh') && ['club', 'quarterstaff'].includes(key)) die = '1d8';
+    if (key === 'unarmed' && ch.fightingStyles?.includes('unarmed_fighting')) { const free = !equippedWeapons.length && !shield; if (averageExpr(free ? '1d8' : '1d6') > averageExpr(die)) die = free ? '1d8' : '1d6'; }
     let dmgMod = m + (w.bonus || 0);
     const oneHandedMelee = !ranged && !hasProp(w, '2') && !twoHandedGrip;
     if (ch.fightingStyles?.includes('dueling') && oneHandedMelee && equippedWeapons.length <= 1) dmgMod += 2;
@@ -273,6 +330,7 @@ export function weaponAttacks(ch, ab = finalAbilities(ch)) {
       id: it?.id || 'unarmed', key, name: w.name, ranged, thrown, finesse, light: hasProp(w, 'l'), heavy: hasProp(w, 'h'), twoHanded: hasProp(w, '2') || twoHandedGrip,
       reach: hasProp(w, 'r') ? 10 : 5, range: w.range || null, abil, toHit, dmg: die, dmgMod, type: w.type, equipped: !!it?.equipped || key === 'unarmed', proficient: prof,
       gwf: ch.fightingStyles?.includes('great_weapon') && !ranged && (hasProp(w, '2') || twoHandedGrip), monk, magic: !!w.magic || !!w.bonus, special: w.special,
+      thrownDmgBonus: thrown && ch.fightingStyles?.includes('thrown_weapon') ? 2 : 0,
     });
   }
   return out;
@@ -295,9 +353,11 @@ export function derive(ch) {
     abilities: ab, mods, pb, level: L, ac: armorClass(ch, ab), speed: speedOf(ch, ab), initiative: mods.dex, hpMax: maxHp(ch, ab),
     skills, saves, passivePerception: 10 + skills.perception.bonus, passiveInsight: 10 + skills.insight.bonus, passiveInvestigation: 10 + skills.investigation.bonus,
     spell: sc, attacks: weaponAttacks(ch, ab), attacksPerAction: attacksPerAction(ch), resources: resourcesMax(ch, ab), features: classFeatures(ch),
-    raceTraits: [...(race.traits || []), ...(sub.traits || [])], darkvision: race.darkvision || 0, resist: [...new Set(resist.filter(Boolean))],
+    raceTraits: [...(race.traits || []), ...(sub.traits || [])], darkvision: Math.max(race.darkvision || 0, itemGrants(ch).darkvision), swimSpeed: itemGrants(ch).swim, resist: [...new Set(resist.filter(Boolean))],
     hitDie: CLASSES[ch.cls]?.hd || 8, critRange: critRange(ch), nextXp, castable: castableSpells(ch),
     attunedCount: (ch.inventory || []).filter(i => i.attuned).length,
+    size: sizeOf(ch), mech: raceMech(ch), superiority: superiority(ch), maneuverDC: maneuverDC(ch, ab), maneuvers: (ch.maneuvers || []).filter(k => MANEUVERS[k]),
+    superiorityLeft: diceLeft(ch), breathRounds: breathRounds(ch),
   };
 }
 
@@ -325,7 +385,7 @@ export function autoEquip(ch) {
   }
   for (const it of ch.inventory || []) {
     const info = itemInfo(it);
-    if (info.kind === 'weapon' && weaponsEquipped < 2 && !(shieldDone && hasProp(info, '2'))) { if (weaponsEquipped === 1 && !hasProp(info, 'l')) continue; it.equipped = true; weaponsEquipped++; }
+    if (info.kind === 'weapon' && weaponsEquipped < (shieldDone ? 1 : 2) && !(shieldDone && hasProp(info, '2'))) { if (weaponsEquipped === 1 && !hasProp(info, 'l')) continue; it.equipped = true; weaponsEquipped++; }
   }
 }
 
@@ -340,12 +400,14 @@ export function newCharacter(playerId) {
     equipmentChoice: 0, inventory: [], currency: { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 }, spells: { cantrips: [], known: [], prepared: [] },
     hp: { cur: 0, max: 0, temp: 0 }, hitDiceUsed: 0, deathSaves: { s: 0, f: 0 }, conditions: [], exhaustion: 0, resources: {}, effects: [], inspiration: false,
     hpRolls: {}, asi: [], feats: [], invocations: [], metamagic: [], notes: '', levelUpPending: 0, concentration: null, stable: false, dead: false,
+    maneuvers: [], featSkills: [], bgTools: [], bgGear: [], bgTie: null, bgStory: '', customOrigin: null, itemRenames: {}, glamourForm: '', dmNotes: '', advancementPlan: '', autoManeuvers: { riposte: true, parry: true, brace: true },
   };
 }
 
 // Normalizes and validates a submitted character. Returns {ok, errors, ch}.
-export function validateCharacter(input, { level = 1, allowCustom = false } = {}) {
+export function validateCharacter(input, { level = 1, allowCustom = false, settings } = {}) {
   const errors = []; const ch = { ...newCharacter(input.playerId), ...input };
+  const srcErr = (entry, what) => { if (entry && !allowed(entry, settings)) errors.push(`${what} comes from ${SOURCES[entry.src]?.name || entry.src}, which is disabled in this campaign.`); };
   ch.level = level; ch.name = String(ch.name || '').trim().slice(0, 40);
   if (!ch.name) errors.push('Your character needs a name.');
   const race = RACES[ch.race]; if (!race) errors.push('Choose a race.');
@@ -353,6 +415,21 @@ export function validateCharacter(input, { level = 1, allowCustom = false } = {}
   const cls = CLASSES[ch.cls]; if (!cls) errors.push('Choose a class.');
   if (cls) { if (ch.level >= cls.subclassLevel) { if (!cls.subclasses[ch.subclass]) ch.subclass = Object.keys(cls.subclasses)[0]; } else ch.subclass = null; }
   if (!BACKGROUNDS[ch.background]) ch.background = 'custom';
+  srcErr(race, race?.name); srcErr(BACKGROUNDS[ch.background], BACKGROUNDS[ch.background]?.name); if (ch.subclass) srcErr(cls?.subclasses?.[ch.subclass], cls?.subclasses?.[ch.subclass]?.name);
+  // Customizing Your Origin (TCoE): move racial ASIs, swap racial skills and languages
+  if (ch.customOrigin && race && optionOn('customOrigin', settings)) {
+    const co = ch.customOrigin; const out = {};
+    if (co.asi) {
+      const want = raceAsiValues({ ...ch, customOrigin: null }); const asi = {};
+      for (const [k, v] of Object.entries(co.asi)) if (ABILITIES.includes(k) && Number.isInteger(v) && v > 0) asi[k] = v;
+      const got = Object.values(asi).sort((x, y) => y - x);
+      if (got.join() !== want.join()) errors.push(`Customizing Your Origin: assign your racial bonuses (${want.map(v => '+' + v).join(', ')}) to different abilities.`);
+      out.asi = asi;
+    }
+    if (co.skillSwap) { const sw = {}; for (const [from, to] of Object.entries(co.skillSwap)) if ((race.skills || []).includes(from) && SKILLS[to] && to !== from) sw[from] = to; out.skillSwap = sw; }
+    if (Array.isArray(co.languages)) out.languages = co.languages.filter(l => LANGUAGES.includes(l)).slice(0, (race.languages || []).length);
+    ch.customOrigin = out;
+  } else ch.customOrigin = null;
   // abilities
   const base = {}; for (const a of ABILITIES) base[a] = clamp(parseInt(ch.base?.[a], 10) || 8, 3, 18);
   ch.base = base;
@@ -366,7 +443,7 @@ export function validateCharacter(input, { level = 1, allowCustom = false } = {}
   if (race?.needsAncestry && !DRAGON_ANCESTRIES[ch.ancestry]) errors.push('Choose a draconic ancestry.');
   // skills
   const bg = BACKGROUNDS[ch.background];
-  const fixed = new Set([...(race?.skills || []), ...(bg?.skills || [])]);
+  const fixed = new Set([...(race ? raceSkills(ch) : []), ...(bg?.skills || [])]);
   if (bg?.customSkills) { ch.bgSkills = [...new Set((ch.bgSkills || []).filter(s => SKILLS[s] && !fixed.has(s)))].slice(0, bg.customSkills); if (ch.bgSkills.length < bg.customSkills) errors.push(`Choose ${bg.customSkills} background skills.`); ch.bgSkills.forEach(s => fixed.add(s)); } else ch.bgSkills = [];
   if (race?.skillChoice) { ch.raceSkills = [...new Set((ch.raceSkills || []).filter(s => SKILLS[s] && !fixed.has(s)))].slice(0, race.skillChoice); if (ch.raceSkills.length < race.skillChoice) errors.push(`Choose ${race.skillChoice} skills from Skill Versatility.`); ch.raceSkills.forEach(s => fixed.add(s)); } else ch.raceSkills = [];
   if (cls) {
@@ -381,14 +458,26 @@ export function validateCharacter(input, { level = 1, allowCustom = false } = {}
   ch.expertise = [...new Set((ch.expertise || []).filter(s => allProfs.has(s) || s === 'thieves_tools'))].slice(0, expertCount);
   if (expertCount && ch.expertise.length < expertCount) errors.push(`Choose ${expertCount} skills for Expertise.`);
   // languages
-  const fixedLangs = new Set([...(race?.languages || [])]);
+  const fixedLangs = new Set(ch.customOrigin?.languages?.length === (race?.languages || []).length ? ch.customOrigin.languages : (race?.languages || []));
   const extra = (race?.extraLanguages || 0) + (race?.subraces?.[ch.subrace]?.extraLanguages || 0) + (bg?.languages || 0);
   const chosen = [...new Set((ch.languages || []).filter(l => LANGUAGES.includes(l) && !fixedLangs.has(l)))].slice(0, extra);
   ch.languages = [...fixedLangs, ...chosen];
-  ch.tools = [...new Set([...(cls?.tools || []), ...(bg?.tools || [])])];
+  validateBackgroundChoices(ch, errors);
+  ch.tools = [...new Set([...(cls?.tools || []), ...(bg?.tools || []), ...(ch.bgTools || [])])];
   // fighting style
   const fsLevel = cls?.fightingStyleLevel;
-  if (fsLevel && ch.level >= fsLevel) { const opts = FIGHTING_STYLE_OPTIONS[ch.cls]; const want = ch.cls === 'fighter' && ch.subclass === 'champion' && ch.level >= 10 ? 2 : 1; ch.fightingStyles = [...new Set((ch.fightingStyles || []).filter(f => opts.includes(f)))].slice(0, want); if (ch.fightingStyles.length < want) errors.push('Choose a fighting style.'); } else ch.fightingStyles = [];
+  if (fsLevel && ch.level >= fsLevel) { const opts = FIGHTING_STYLE_OPTIONS[ch.cls]; const want = ch.cls === 'fighter' && ch.subclass === 'champion' && ch.level >= 10 ? 2 : 1; ch.fightingStyles = [...new Set((ch.fightingStyles || []).filter(f => opts.includes(f) && allowed(FIGHTING_STYLES[f], settings)))].slice(0, want); if (ch.fightingStyles.length < want) errors.push('Choose a fighting style.'); } else ch.fightingStyles = [];
+  // maneuvers (Battle Master, Superior Technique, Martial Adept)
+  const mCount = maneuversKnownCount(ch);
+  ch.maneuvers = [...new Set((ch.maneuvers || []).filter(k => MANEUVERS[k] && allowed(MANEUVERS[k], settings)))].slice(0, mCount);
+  if (ch.maneuvers.length < mCount) errors.push(`Choose ${mCount} maneuver${mCount > 1 ? 's' : ''}.`);
+  // flavor & DM-only fields
+  ch.glamourForm = String(ch.glamourForm || '').slice(0, 160);
+  ch.dmNotes = String(ch.dmNotes || '').slice(0, 2500);
+  ch.advancementPlan = String(ch.advancementPlan || '').slice(0, 1500);
+  const ren = {}; for (const [k, v] of Object.entries(ch.itemRenames || {})) if (BACKGROUNDS[ch.background]?.renameable?.[k] && String(v).trim()) ren[k] = String(v).trim().slice(0, 60); ch.itemRenames = ren;
+  ch.autoManeuvers = { riposte: ch.autoManeuvers?.riposte !== false, parry: ch.autoManeuvers?.parry !== false, brace: ch.autoManeuvers?.brace !== false };
+  ch.feats = []; ch.featSkills = [];
   // racial cantrip
   if (race?.subraces?.[ch.subrace]?.cantripFrom) { const list = spellsForClass('wizard').filter(k => SPELLS[k].l === 0); if (!list.includes(ch.raceCantrip)) errors.push('Choose your High Elf cantrip.'); } else ch.raceCantrip = null;
   // warlock invocations / sorcerer metamagic
@@ -428,8 +517,8 @@ export function validateCharacter(input, { level = 1, allowCustom = false } = {}
 export function finalizeNewCharacter(ch) {
   if (!ch.inventory?.length) {
     const pkgs = STARTING_EQUIPMENT[ch.cls] || []; const pkg = pkgs[clamp(ch.equipmentChoice || 0, 0, pkgs.length - 1)] || { items: [] };
-    const bg = BACKGROUNDS[ch.background] || {};
-    ch.inventory = expandItems([...pkg.items, ...(bg.equipment || [])]).map(o => makeItem(o.key, o.qty));
+    const bg = BACKGROUNDS[ch.background] || {}; const be = backgroundEquipment(ch);
+    ch.inventory = expandItems([...pkg.items, ...be.list]).map(o => makeItem(o.key, o.qty, ch.itemRenames?.[o.key] ? { name: ch.itemRenames[o.key] } : be.names[o.key] ? { name: be.names[o.key] } : {}));
     ch.currency = { cp: 0, sp: 0, ep: 0, gp: bg.gp || 10, pp: 0 };
     autoEquip(ch);
   }
@@ -445,7 +534,7 @@ export function applyDamageToCharacter(ch, amount, type, { crit = false, rng = m
   if (ch.dead) return { dealt: 0, events: ev };
   let amt = Math.max(0, Math.floor(amount));
   if (type && d.resist.includes(type)) { amt = Math.floor(amt / 2); ev.push('resisted'); }
-  if (type && (ch.vulnerable || []).includes(type)) { amt *= 2; ev.push('vulnerable'); }
+  if (type && ((ch.vulnerable || []).includes(type) || (type === 'radiant' && (ch.diseases || []).includes('bluerot')))) { amt *= 2; ev.push('vulnerable'); }
   if (type && (ch.immune || []).includes(type)) { amt = 0; ev.push('immune'); }
   const total = amt;
   if (ch.hp.temp > 0) { const t = Math.min(ch.hp.temp, amt); ch.hp.temp -= t; amt -= t; if (t) ev.push(`${t} absorbed by temp HP`); }
@@ -477,7 +566,7 @@ export function applyDamageToCharacter(ch, amount, type, { crit = false, rng = m
   return { dealt: total, events: ev };
 }
 export function healCharacter(ch, amount) {
-  if (ch.dead) return 0;
+  if (ch.dead || (ch.noHealUntilCured && ch.hp.cur <= 0)) return 0;
   const d = derive(ch); const before = ch.hp.cur; ch.hp.max = d.hpMax;
   ch.hp.cur = clamp(ch.hp.cur + Math.max(0, Math.floor(amount)), 0, ch.hp.max);
   if (before <= 0 && ch.hp.cur > 0) { ch.conditions = ch.conditions.filter(c => c !== 'unconscious'); ch.deathSaves = { s: 0, f: 0 }; ch.stable = false; }
@@ -535,7 +624,12 @@ export function arcaneRecovery(ch) {
 }
 
 // ------------------------------------------------------------ Level up
-export function levelUpInfo(ch) {
+export function featsAvailable(ch, settings) {
+  if (!optionOn('feats', settings)) return [];
+  const ab = finalAbilities(ch);
+  return Object.entries(FEATS).filter(([k, f]) => allowed(f, settings) && !(ch.feats || []).includes(k) && Object.entries(f.prereq || {}).every(([a, v]) => ab[a] >= v)).map(([k]) => k);
+}
+export function levelUpInfo(ch, settings) {
   const next = ch.level + 1; const cls = CLASSES[ch.cls]; if (!cls || next > 20) return null;
   const tmp = { ...ch, level: next };
   const newFeatures = cls.features.filter(f => f[0] === next && (!f[3] || f[3] === ch.subclass || next === cls.subclassLevel));
@@ -552,16 +646,43 @@ export function levelUpInfo(ch) {
     newInvocations: ch.cls === 'warlock' ? INVOCATIONS_KNOWN[next - 1] - INVOCATIONS_KNOWN[next - 2] : 0,
     newMetamagic: ch.cls === 'sorcerer' && [3, 10, 17].includes(next) ? (next === 3 ? 2 : 1) : 0,
     loreSkills: ch.cls === 'bard' && next === 3 ? 3 : 0,
+    // maneuvers gained, depending on the subclass chosen at this level
+    newManeuvers: Object.fromEntries(Object.keys(cls.subclasses).concat(['_current']).map(sk => { const subk = sk === '_current' ? ch.subclass : (next === cls.subclassLevel ? sk : ch.subclass); return [sk, Math.max(0, maneuversKnownCount({ ...tmp, subclass: subk }) - maneuversKnownCount(ch))]; })),
+    studentOfWar: ch.cls === 'fighter' && next === 3,
+    feats: asiLevels.includes(next) ? featsAvailable(ch, settings) : [],
+    martialVersatility: asiLevels.includes(next) && ch.cls === 'fighter' && optionOn('martialVersatility', settings),
+    subclassesAllowed: Object.keys(cls.subclasses).filter(k => allowed(cls.subclasses[k], settings)),
   };
 }
 // choices: {hpMode:'avg'|'roll', subclass, asi:{str:1,...}|null, feat, cantrips:[], spells:[], replace?, fightingStyle, expertise:[], invocations:[], metamagic:[], loreSkills:[]}
-export function applyLevelUp(ch, choices, rng) {
-  const info = levelUpInfo(ch); if (!info) return { ok: false, error: 'Max level' };
+export function applyLevelUp(original, choices, rng, settings) {
+  const info = levelUpInfo(original, settings); if (!info) return { ok: false, error: 'Max level' };
+  const ch = structuredClone(original); // all changes are made on a copy and committed only if every choice is valid
+  const res = applyLevelUpInner(ch, info, choices || {}, rng, settings);
+  if (res.ok) { for (const k of Object.keys(original)) delete original[k]; Object.assign(original, ch); }
+  return res;
+}
+function applyLevelUpInner(ch, info, choices, rng, settings) {
   const log = [];
-  if (info.needsSubclass) { if (!info.subclasses[choices.subclass]) return { ok: false, error: 'Choose a subclass' }; ch.subclass = choices.subclass; log.push('Subclass: ' + info.subclasses[choices.subclass].name); }
+  if (info.needsSubclass) { if (!info.subclasses[choices.subclass] || !info.subclassesAllowed.includes(choices.subclass)) return { ok: false, error: 'Choose a subclass' }; ch.subclass = choices.subclass; log.push('Subclass: ' + info.subclasses[choices.subclass].name); }
   if (info.asi) {
-    if (choices.feat && choices.feat === 'grappler') { ch.feats = [...(ch.feats || []), 'grappler']; log.push('Feat: Grappler'); }
-    else {
+    if (choices.feat) {
+      const f = FEATS[choices.feat]; if (!f || !info.feats.includes(choices.feat)) return { ok: false, error: 'That feat is not available.' };
+      const fc = choices.featChoices || {};
+      if (choices.feat === 'skill_expert') {
+        const ab = finalAbilities(ch); if (!ABILITIES.includes(fc.ability) || ab[fc.ability] >= 20) return { ok: false, error: 'Skill Expert: choose an ability to increase (max 20).' };
+        if (!SKILLS[fc.skill] || skillProfs(ch).has(fc.skill)) return { ok: false, error: 'Skill Expert: choose a skill you are not yet proficient in.' };
+        ch.asi = [...(ch.asi || []), { [fc.ability]: 1 }]; ch.featSkills = [...(ch.featSkills || []), fc.skill];
+        if (!skillProfs(ch).has(fc.expertise) || (ch.expertise || []).includes(fc.expertise)) return { ok: false, error: 'Skill Expert: choose a proficient skill for expertise.' };
+        ch.expertise = [...(ch.expertise || []), fc.expertise];
+        log.push(`Feat: Skill Expert (+1 ${fc.ability.toUpperCase()}, ${fc.skill}, expertise in ${fc.expertise})`);
+      } else if (choices.feat === 'martial_adept') {
+        const picks = [...new Set((fc.maneuvers || []).filter(k => MANEUVERS[k] && allowed(MANEUVERS[k], settings) && !(ch.maneuvers || []).includes(k)))];
+        if (picks.length !== 2) return { ok: false, error: 'Martial Adept: choose two new maneuvers.' };
+        ch.maneuvers = [...(ch.maneuvers || []), ...picks]; log.push('Feat: Martial Adept (' + picks.map(k => MANEUVERS[k].name).join(', ') + ')');
+      } else log.push('Feat: ' + f.name);
+      ch.feats = [...(ch.feats || []), choices.feat];
+    } else {
       const a = choices.asi || {}; const total = Object.values(a).reduce((x, y) => x + (y || 0), 0);
       if (total !== 2 || Object.values(a).some(v => v < 0 || v > 2) || Object.keys(a).some(k => !ABILITIES.includes(k))) return { ok: false, error: 'Distribute exactly 2 ability points (max +2 to one)' };
       const ab = finalAbilities(ch); for (const [k, v] of Object.entries(a)) if (ab[k] + v > 20) return { ok: false, error: 'Abilities cannot exceed 20' };
@@ -579,7 +700,35 @@ export function applyLevelUp(ch, choices, rng) {
   const okSpell = k => list.includes(k) && SPELLS[k].l >= 1 && SPELLS[k].l <= (sc?.maxLevel || 0);
   if (info.newKnown || info.spellbookAdd) { const n = info.newKnown || info.spellbookAdd; const add = (choices.spells || []).filter(k => okSpell(k) && !ch.spells.known.includes(k)).slice(0, n); ch.spells.known.push(...add); if (add.length) log.push('New spells: ' + add.map(k => SPELLS[k].n).join(', ')); }
   if (choices.replace && choices.replace.from && choices.replace.to && ch.spells.known.includes(choices.replace.from) && okSpell(choices.replace.to) && !CLASSES[ch.cls].spellbook) { ch.spells.known = ch.spells.known.map(k => k === choices.replace.from ? choices.replace.to : k); log.push(`Swapped ${SPELLS[choices.replace.from].n} for ${SPELLS[choices.replace.to].n}`); }
-  if (info.fightingStyle && choices.fightingStyle && FIGHTING_STYLE_OPTIONS[ch.cls]?.includes(choices.fightingStyle) && !ch.fightingStyles.includes(choices.fightingStyle)) { ch.fightingStyles.push(choices.fightingStyle); log.push('Fighting style: ' + FIGHTING_STYLES[choices.fightingStyle][0]); }
+  if (info.fightingStyle) {
+    const fs = choices.fightingStyle;
+    if (!fs || !FIGHTING_STYLE_OPTIONS[ch.cls]?.includes(fs) || ch.fightingStyles.includes(fs) || !allowed(FIGHTING_STYLES[fs], settings)) return { ok: false, error: 'Choose a fighting style.' };
+    ch.fightingStyles.push(fs); log.push('Fighting style: ' + FIGHTING_STYLES[fs][0]);
+  }
+  // Martial Versatility (TCoE): replace one fighting style or maneuver when gaining an ASI
+  const mv = choices.versatility;
+  if (mv && info.martialVersatility) {
+    if (mv.type === 'style' && ch.fightingStyles.includes(mv.from) && FIGHTING_STYLE_OPTIONS[ch.cls].includes(mv.to) && !ch.fightingStyles.includes(mv.to) && allowed(FIGHTING_STYLES[mv.to], settings)) {
+      ch.fightingStyles = ch.fightingStyles.map(f => f === mv.from ? mv.to : f);
+      if (mv.from === 'superior_technique') ch.maneuvers = (ch.maneuvers || []).slice(0, maneuversKnownCount(ch));
+      log.push(`Martial Versatility: ${FIGHTING_STYLES[mv.from][0]} → ${FIGHTING_STYLES[mv.to][0]}`);
+    } else if (mv.type === 'maneuver' && (ch.maneuvers || []).includes(mv.from) && MANEUVERS[mv.to] && allowed(MANEUVERS[mv.to], settings) && !ch.maneuvers.includes(mv.to)) {
+      ch.maneuvers = ch.maneuvers.map(k => k === mv.from ? mv.to : k); log.push(`Martial Versatility: ${MANEUVERS[mv.from].name} → ${MANEUVERS[mv.to].name}`);
+    } else return { ok: false, error: 'Martial Versatility: invalid replacement.' };
+  }
+  // Battle Master maneuvers (and Superior Technique picked at this level)
+  const needM = maneuversKnownCount(ch) - (ch.maneuvers || []).length;
+  if (needM > 0) {
+    const picks = [...new Set((choices.maneuvers || []).filter(k => MANEUVERS[k] && allowed(MANEUVERS[k], settings) && !(ch.maneuvers || []).includes(k)))].slice(0, needM);
+    if (picks.length < needM) return { ok: false, error: `Choose ${needM} maneuver${needM > 1 ? 's' : ''}.` };
+    ch.maneuvers = [...(ch.maneuvers || []), ...picks]; log.push('Maneuvers: ' + picks.map(k => MANEUVERS[k].name).join(', '));
+    const rm = choices.replaceManeuver;
+    if (rm?.from && rm?.to && ch.maneuvers.includes(rm.from) && !ch.maneuvers.includes(rm.to) && MANEUVERS[rm.to] && allowed(MANEUVERS[rm.to], settings)) { ch.maneuvers = ch.maneuvers.map(k => k === rm.from ? rm.to : k); log.push(`Replaced ${MANEUVERS[rm.from].name} with ${MANEUVERS[rm.to].name}`); }
+  }
+  if (info.studentOfWar && ch.subclass === 'battle_master') {
+    if (!ARTISAN_TOOLS.includes(choices.tool)) return { ok: false, error: "Student of War: choose a type of artisan's tools." };
+    ch.tools = [...new Set([...(ch.tools || []), choices.tool])]; log.push("Student of War: " + choices.tool);
+  }
   if (info.loreSkills) { ch.bonusSkills = [...new Set([...(ch.bonusSkills || []), ...(choices.loreSkills || []).filter(s => SKILLS[s])])].slice(0, 3); }
   if (info.newExpertise) { const profs = skillProfs(ch); const add = (choices.expertise || []).filter(s => profs.has(s) && !ch.expertise.includes(s)).slice(0, info.newExpertise); ch.expertise.push(...add); }
   if (info.newInvocations > 0) { const add = (choices.invocations || []).filter(i => INVOCATIONS[i] && !ch.invocations.includes(i)).slice(0, info.newInvocations); ch.invocations.push(...add); }

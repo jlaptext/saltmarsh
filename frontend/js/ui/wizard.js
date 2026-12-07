@@ -2,7 +2,10 @@
 import { RACES, CLASSES, BACKGROUNDS, SKILLS, SKILL_NAMES, ABILITIES, ABILITY_NAMES, STANDARD_ARRAY, POINT_BUY_COST, POINT_BUY_BUDGET, ALIGNMENTS, LANGUAGES, DRAGON_ANCESTRIES, FIGHTING_STYLES, FIGHTING_STYLE_OPTIONS, PERSONALITY_SUGGESTIONS, INVOCATIONS, INVOCATIONS_KNOWN } from '../rules/data.js';
 import { STARTING_EQUIPMENT, PACKS, ITEMS } from '../rules/items.js';
 import { SPELLS, spellsForClass, SCHOOL_COLORS } from '../rules/spells.js';
-import { newCharacter, validateCharacter, finalizeNewCharacter, derive, finalAbilities, mod, fmtMod, spellcasting, pointBuyCost, skillProfs, expandItems } from '../rules/engine.js';
+import { newCharacter, validateCharacter, finalizeNewCharacter, derive, finalAbilities, mod, fmtMod, spellcasting, pointBuyCost, skillProfs, expandItems, raceAsiValues, raceSkills, maneuversKnownCount } from '../rules/engine.js';
+import { MANEUVERS } from '../rules/expansions.js';
+import { allowed, optionOn, srcLabel, SOURCES } from '../rules/sources.js';
+import { TOOL_LISTS, TOOL_LIST_NAMES, backgroundEquipment } from '../rules/saltmarsh.js';
 import { esc, toast, modal, debounce } from './dom.js';
 import { crestSVG, portraitHTML, CREST_ICONS, classIcon } from './art.js';
 
@@ -42,7 +45,12 @@ export function onAssist(data) {
   autoFill(); step = 1; save(); render(); toast('Your DM sketched a character — review each step and tweak anything!', 'gold', 5000);
 }
 
-function fixedSkills() { const s = new Set([...(RACES[draft.race]?.skills || []), ...(BACKGROUNDS[draft.background]?.skills || []), ...(draft.bgSkills || [])]); return s; }
+function fixedSkills() { const s = new Set([...raceSkills(draft), ...(BACKGROUNDS[draft.background]?.skills || []), ...(draft.bgSkills || [])]); return s; }
+const S = () => A.state.settings; const ok = e => allowed(e, S());
+const badge = e => e?.src && e.src !== 'srd' ? ` <span class="tiny" style="color:var(--gold2);border:1px solid #d2a24c55;border-radius:6px;padding:0 5px">${esc(srcLabel(e))}</span>` : '';
+function maneuverPicker(attr, selected, limit) {
+  return Object.entries(MANEUVERS).filter(([, m]) => ok(m)).map(([k, m]) => { const on = selected.includes(k); const dis = !on && selected.length >= limit; return `<button class="spell" style="--sc:#d2a24c;${on ? 'background:#2c3b2c;box-shadow:inset 0 0 0 1px var(--gold2)' : ''}${dis ? ';opacity:.45' : ''}" ${attr}="${k}"><span class="grow"><span class="nm">${on ? '✔ ' : ''}${esc(m.name)}</span>${badge(m)}<div class="sub">${esc(m.desc)}${m.auto === 'partial' ? ' (the DM narrates part of this)' : ''}</div></span></button>`; }).join('');
+}
 function assignByPriority(values) { const vals = [...values].sort((a, b) => b - a); const order = PRIORITY[draft.cls] || ABILITIES; draft.base = Object.fromEntries(order.map((a, i) => [a, vals[i]])); }
 function autoFill() {
   const race = RACES[draft.race], cls = CLASSES[draft.cls];
@@ -73,35 +81,39 @@ function autoFill() {
 }
 
 function explain(html) { return `<div class="explain">${html}</div>`; }
-function card(on, title, desc, attrs) { return `<button class="ccard ${on ? 'on' : ''}" ${attrs}><b>${esc(title)}</b><span class="d">${esc(desc)}</span></button>`; }
+function card(on, title, desc, attrs, entry) { return `<button class="ccard ${on ? 'on' : ''}" ${attrs}><b>${esc(title)}${badge(entry)}</b><span class="d">${esc(desc)}</span></button>`; }
 function chipList(options, selected, limit, attr, labels = SKILL_NAMES, disabled = new Set()) {
   return `<div class="row wrap">${options.map(o => { const on = selected.includes(o); const dis = disabled.has(o) || (!on && selected.length >= limit); return `<button class="chip ${on ? 'on' : ''} ${dis && !on ? 'dis' : ''}" ${attr}="${o}" ${disabled.has(o) ? 'disabled' : ''}>${esc(labels[o] || o)}</button>`; }).join('')}</div>`;
 }
 
 function render() {
-  const S = steps(); step = Math.max(0, Math.min(step, S.length - 1)); const id = S[step]; draft._step = step;
+  const STEPS = steps(); step = Math.max(0, Math.min(step, STEPS.length - 1)); const id = STEPS[step]; draft._step = step;
   const race = RACES[draft.race], cls = CLASSES[draft.cls], bg = BACKGROUNDS[draft.background];
   let body = '';
   switch (id) {
     case 'start': body = `<h2>Create your adventurer</h2>${explain('In D&amp;D you play one hero. Choose a <b>race</b> (your people), a <b>class</b> (your training and powers) and a <b>background</b> (your life before adventuring). The app calculates every number for you.')}
       <div class="panel"><h3>🧭 Build step by step</h3><p class="small muted">Pick every option yourself, with explanations along the way.</p><button class="btn gold block" data-next>Start building</button></div>
-      <div class="panel"><h3>✨ Ask the DM for help</h3><p class="small muted">Describe the character you imagine and the AI will suggest a complete build you can adjust.</p><textarea id="aiprompt" rows="3" placeholder="e.g. A grumpy dwarf priest who used to be a sailor and hates the sea"></textarea><button class="btn block" id="aibtn" style="margin-top:8px">✨ Suggest a character</button></div>`; break;
+      <div class="panel"><h3>✨ Ask the DM for help</h3><p class="small muted">Describe the character you imagine and the AI will suggest a complete build you can adjust.</p><textarea id="aiprompt" rows="3" placeholder="e.g. A grumpy dwarf priest who used to be a sailor and hates the sea"></textarea><button class="btn block" id="aibtn" style="margin-top:8px">✨ Suggest a character</button></div>
+      <div class="panel"><h3>📂 Import a character file</h3><p class="small muted">Load a character you saved earlier (Hero tab → Export) or one someone shared with you. You can still change every choice.</p><label class="btn ghost block">Choose a .json file<input type="file" id="charfile" accept=".json,application/json" hidden></label></div>`; break;
     case 'identity': body = `<h2>Name &amp; portrait</h2><label class="f">Character name</label><input id="cname" type="text" maxlength="40" value="${esc(draft.name)}" placeholder="e.g. Maren Tidecaller">
       <div class="row" style="margin-top:14px;align-items:flex-start"><div class="portrait lg" id="pv">${portraitHTML(draft.portrait, draft.name)}</div><div class="grow"><label class="f" style="margin-top:0">Crest color</label><div class="swatches">${COLORS.map(c => `<button class="swatch ${draft.portrait?.color === c ? 'on' : ''}" style="background:${c}" data-color="${c}" aria-label="color"></button>`).join('')}</div></div></div>
       <label class="f">Emblem</label><div class="iconpick">${Object.keys(CREST_ICONS).map(k => `<button data-icon="${k}" class="${draft.portrait?.icon === k && draft.portrait?.type !== 'image' ? 'on' : ''}">${crestSVG('#1a2a30', k)}</button>`).join('')}</div>
-      <label class="btn ghost block small" style="margin-top:10px">📷 Upload your own portrait<input type="file" id="pimg" accept="image/*" hidden></label>`; break;
-    case 'race': body = `<h2>Choose a race</h2>${explain('Your race gives ability score bonuses, speed and special traits.')}<div class="cards">${Object.entries(RACES).map(([k, r]) => card(draft.race === k, r.name, r.blurb, `data-race="${k}"`)).join('')}</div>
-      <div class="panel" style="margin-top:10px"><h3>${esc(race.name)}</h3><div class="small">${(race.traits || []).concat(race.subraces?.[draft.subrace]?.traits || []).map(([n, d]) => `<p style="margin:4px 0"><b class="gold">${esc(n)}.</b> ${esc(d)}</p>`).join('')}<p class="muted">Speed ${race.speed} ft · Languages: ${race.languages.join(', ')}</p></div>
+      <label class="btn ghost block small" style="margin-top:10px">📷 Upload your own portrait<input type="file" id="pimg" accept="image/*" hidden></label>
+      ${RACES[draft.race]?.hasGlamourForm ? `<label class="f">Faerie Glamour form</label><input type="text" data-field="glamourForm" maxlength="160" value="${esc(draft.glamourForm || '')}" placeholder="Who you were made to replace, e.g. the late son of the Fairmaine family"><p class="tiny muted">Your once-per-long-rest Disguise Self can only take this appearance.</p>` : ''}`; break;
+    case 'race': body = `<h2>Choose a race</h2>${explain('Your race gives ability score bonuses, speed and special traits.')}<div class="cards">${Object.entries(RACES).filter(([, r]) => ok(r)).map(([k, r]) => card(draft.race === k, r.name, r.blurb, `data-race="${k}"`, r)).join('')}</div>
+      <div class="panel" style="margin-top:10px"><h3>${esc(race.name)}</h3><div class="small">${(race.traits || []).concat(race.subraces?.[draft.subrace]?.traits || []).map(([n, d]) => `<p style="margin:4px 0"><b class="gold">${esc(n)}.</b> ${esc(d)}</p>`).join('')}<p class="muted">Size ${race.size || 'Medium'} · Speed ${race.speed} ft · Languages: ${race.languages.join(', ')}${race.extraLanguages ? ` + ${race.extraLanguages} of your choice` : ''}</p>${(race.verify || []).length ? `<p class="tiny" style="color:#ffd28a">⚠ Check against your book: ${race.verify.map(esc).join('; ')}.</p>` : ''}</div>
       ${race.subraces ? `<label class="f">Subrace</label><div class="row wrap">${Object.entries(race.subraces).map(([k, s]) => `<button class="chip ${draft.subrace === k ? 'on' : ''}" data-subrace="${k}">${esc(s.name)}</button>`).join('')}</div>` : ''}
       ${race.needsAncestry ? `<label class="f">Draconic ancestry</label><div class="row wrap">${Object.entries(DRAGON_ANCESTRIES).map(([k, a]) => `<button class="chip ${draft.ancestry === k ? 'on' : ''}" data-anc="${k}">${k[0].toUpperCase() + k.slice(1)} · ${a.type}</button>`).join('')}</div>` : ''}</div>`; break;
     case 'class': body = `<h2>Choose a class</h2>${explain('Your class is your adventuring profession. It decides your hit points, armor, skills and powers.')}<div class="cards">${Object.entries(CLASSES).map(([k, c]) => card(draft.cls === k, c.name, c.blurb, `data-cls="${k}"`)).join('')}</div>
       <div class="panel" style="margin-top:10px"><h3>${esc(cls.name)}</h3><p class="small muted">Hit die d${cls.hd} · Primary: ${cls.primary.map(a => ABILITY_NAMES[a]).join(' / ')} · Saves: ${cls.saves.map(a => a.toUpperCase()).join(', ')} · Armor: ${cls.armor.join(', ') || 'none'}</p>
       <div class="small">${cls.features.filter(f => f[0] <= 3 && (!f[3])).map(f => `<p style="margin:4px 0"><b class="gold">${esc(f[1])}</b> <span class="muted">(lvl ${f[0]})</span> — ${esc(f[2])}</p>`).join('')}</div>
-      ${cls.subclassLevel === 1 ? `<label class="f">${cls.name} specialty</label><div class="row wrap">${Object.entries(cls.subclasses).map(([k, s]) => `<button class="chip on">${esc(s.name)}</button><p class="small muted">${esc(s.blurb)}</p>`).join('')}</div>` : `<p class="small muted">You choose your specialty (${Object.values(cls.subclasses)[0].name}) at level ${cls.subclassLevel}.</p>`}
-      ${cls.fightingStyleLevel === 1 ? `<label class="f">Fighting style</label><div class="row wrap">${FIGHTING_STYLE_OPTIONS.fighter.map(f => `<button class="chip ${draft.fightingStyles?.includes(f) ? 'on' : ''}" data-fs="${f}" title="${esc(FIGHTING_STYLES[f][1])}">${esc(FIGHTING_STYLES[f][0])}</button>`).join('')}</div><p class="small muted">${esc(FIGHTING_STYLES[draft.fightingStyles?.[0]]?.[1] || '')}</p>` : ''}</div>`; break;
+      ${cls.subclassLevel === 1 ? `<label class="f">${cls.name} specialty</label><div class="row wrap">${Object.entries(cls.subclasses).map(([k, s]) => `<button class="chip on">${esc(s.name)}</button><p class="small muted">${esc(s.blurb)}</p>`).join('')}</div>` : `<p class="small muted">You choose your specialty at level ${cls.subclassLevel}.</p>`}
+      ${cls.fightingStyleLevel === 1 ? `<label class="f">Fighting style</label><div class="row wrap">${FIGHTING_STYLE_OPTIONS.fighter.filter(f => ok(FIGHTING_STYLES[f])).map(f => `<button class="chip ${draft.fightingStyles?.includes(f) ? 'on' : ''}" data-fs="${f}" title="${esc(FIGHTING_STYLES[f][1])}">${esc(FIGHTING_STYLES[f][0])}${FIGHTING_STYLES[f].src === 'tcoe' ? ' ·T' : ''}</button>`).join('')}</div><p class="small muted">${esc(FIGHTING_STYLES[draft.fightingStyles?.[0]]?.[1] || '')}</p>
+        ${draft.fightingStyles?.includes('superior_technique') ? `<label class="f">Superior Technique maneuver (${(draft.maneuvers || []).length}/1)</label>${maneuverPicker('data-mvr', draft.maneuvers || [], 1)}` : ''}` : ''}
+      ${draft.cls === 'fighter' ? `<p class="small muted">Subclasses at level 3: ${Object.values(cls.subclasses).filter(ok).map(x => esc(x.name) + ' (' + srcLabel(x) + ')').join(', ')}.</p>` : ''}</div>`; break;
     case 'abilities': {
       const fa = finalAbilities(draft); const m = draft.abilityMethod;
-      const raceBonus = a => (race.asi?.[a] || 0) + (race.subraces?.[draft.subrace]?.asi?.[a] || 0) + ((draft.raceAsiChoice || []).includes(a) ? 1 : 0);
+      const raceBonus = a => draft.customOrigin?.asi ? (draft.customOrigin.asi[a] || 0) : (race.asi?.[a] || 0) + (race.subraces?.[draft.subrace]?.asi?.[a] || 0) + ((draft.raceAsiChoice || []).includes(a) ? 1 : 0);
       const valueCtl = a => {
         if (m === 'pointbuy') return `<div class="stepper"><button data-pb="${a}" data-d="-1">−</button><span>${draft.base[a]}</span><button data-pb="${a}" data-d="1">+</button></div>`;
         const vals = m === 'roll' ? (draft.rolledSets || []) : STANDARD_ARRAY;
@@ -115,12 +127,19 @@ function render() {
         ${m === 'roll' && draft.rolledSets && !(A.state.rolledSet?.rerolls >= 1) ? `<button class="btn ghost small" id="reroll">Reroll (once)</button>` : ''}
         ${m !== 'roll' || draft.rolledSets ? `<div class="row spread" style="margin:6px 0"><span class="tiny muted">ABILITY · BASE · RACE · FINAL</span><button class="btn small ghost" id="autoab">Auto-assign for ${esc(cls.name)}</button></div>
         ${ABILITIES.map(a => `<div class="abrow"><div><b>${ABILITY_NAMES[a]}</b>${cls.primary.includes(a) ? ' <span class="tiny gold">★ primary</span>' : ''}</div>${valueCtl(a)}<span class="small ${raceBonus(a) ? 'gold' : 'muted'}">${raceBonus(a) ? '+' + raceBonus(a) : '—'}</span><span style="min-width:62px;text-align:right"><b>${fa[a]}</b> <span class="gold">(${fmtMod(mod(fa[a]))})</span></span></div>`).join('')}` : ''}
-        ${race.asiChoice ? `<label class="f">Half-elf: +1 to two abilities</label>${chipList(ABILITIES.filter(a => !race.asi[a]), draft.raceAsiChoice || [], race.asiChoice, 'data-asich', ABILITY_NAMES)}` : ''}`;
+        ${race.asiChoice && !draft.customOrigin ? `<label class="f">Half-elf: +1 to two abilities</label>${chipList(ABILITIES.filter(a => !race.asi[a]), draft.raceAsiChoice || [], race.asiChoice, 'data-asich', ABILITY_NAMES)}` : ''}
+        ${optionOn('customOrigin', S()) ? originPanel() : ''}`;
       break;
     }
-    case 'background': body = `<h2>Background</h2>${explain('Your background is your life before adventure. It grants two skills and some gear. Most of these were written for this coastal campaign.')}<div class="cards">${Object.entries(BACKGROUNDS).map(([k, b]) => card(draft.background === k, b.name, b.blurb, `data-bg="${k}"`)).join('')}</div>
+    case 'background': body = `<h2>Background</h2>${explain('Your background is your life before adventure. It grants skills, tools or languages, gear and a feature. Player\'s Handbook backgrounds come first, then the four Ghosts of Saltmarsh backgrounds (Fisher, Marine, Shipwright, Smuggler). Each can tie you to someone in Saltmarsh.')}<div class="cards">${Object.entries(BACKGROUNDS).filter(([, b]) => ok(b)).map(([k, b]) => card(draft.background === k, b.name, b.blurb, `data-bg="${k}"`, b)).join('')}</div>
       <div class="panel" style="margin-top:10px"><h3>${esc(bg.name)}</h3><p class="small">Skills: <b>${bg.skills.map(s => SKILL_NAMES[s]).join(', ') || 'choose two'}</b>${bg.tools ? ' · Tools: ' + bg.tools.join(', ') : ''}${bg.languages ? ` · +${bg.languages} language(s)` : ''}</p><p class="small"><b class="gold">${esc(bg.feature[0])}.</b> ${esc(bg.feature[1])}</p>
-      ${bg.customSkills ? `<label class="f">Choose ${bg.customSkills} skills</label>${chipList(Object.keys(SKILLS), draft.bgSkills || [], bg.customSkills, 'data-bgsk', SKILL_NAMES, new Set(RACES[draft.race].skills || []))}` : ''}</div>`; break;
+      ${bg.customSkills ? `<label class="f">Choose ${bg.customSkills} skills</label>${chipList(Object.keys(SKILLS), draft.bgSkills || [], bg.customSkills, 'data-bgsk', SKILL_NAMES, new Set(raceSkills(draft)))}` : ''}
+      ${(bg.toolChoice || []).map((tc, i) => `<label class="f">Choose a ${TOOL_LIST_NAMES[tc.list]}</label><select data-bgtool="${i}"><option value="">Choose…</option>${TOOL_LISTS[tc.list].map(t => `<option ${draft.bgTools?.[i] === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`).join('')}
+      ${(bg.gearChoice || []).map((opts, j) => `<label class="f">Choose one</label><select data-bggear="${j}">${opts.map(k => `<option value="${k}" ${(draft.bgGear?.[j] || opts[0]) === k ? 'selected' : ''}>${esc(ITEMS[k]?.name || k)}</option>`).join('')}</select>`).join('')}
+      ${bg.tie ? `<label class="f">🌊 Saltmarsh tie — ${esc(bg.tie.label)}</label><select data-bgtie>${Object.entries(bg.tie.options).map(([k, l]) => `<option value="${k}" ${(draft.bgTie || Object.keys(bg.tie.options)[0]) === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><p class="tiny muted">${esc(bg.tie.extra || 'The DM knows what this connection really means and will bring it into the story.')}</p>` : ''}
+      ${bg.story ? `<label class="f">${esc(bg.story.label)} (optional)</label><textarea id="bgstory" rows="2" maxlength="600" placeholder="${esc(bg.story.hint)}">${esc(draft.bgStory || '')}</textarea>` : ''}
+      ${bg.renameable ? Object.entries(bg.renameable).map(([k, l]) => `<label class="f">${esc(l)} (name it)</label><input type="text" data-rename="${k}" maxlength="60" value="${esc(draft.itemRenames?.[k] || '')}" placeholder="${esc(ITEMS[k]?.name || '')}">`).join('') : ''}
+      <p class="small muted">Gear: ${(() => { const be = backgroundEquipment({ ...draft, bgGear: (bg.gearChoice || []).map((o, j) => draft.bgGear?.[j] || o[0]) }); return be.list.map(([k, q]) => (q > 1 ? q + '× ' : '') + esc(draft.itemRenames?.[k] || be.names[k] || ITEMS[k]?.name || k)).join(', '); })()} · ${bg.gp} gp</p></div>`; break;
     case 'skills': {
       const fixed = fixedSkills(); const allowed = cls.skillList === 'any' ? Object.keys(SKILLS) : cls.skillList;
       const sub = RACES[draft.race].subraces?.[draft.subrace];
@@ -162,11 +181,13 @@ function render() {
         <label class="f">Alignment</label><select id="align">${ALIGNMENTS.map(a => `<option ${draft.alignment === a ? 'selected' : ''}>${a}</option>`).join('')}</select>
         ${[['traits', 'Personality traits'], ['ideals', 'Ideals'], ['bonds', 'Bonds'], ['flaws', 'Flaws']].map(([f, l]) => `<label class="f">${l}</label><div class="row"><input type="text" class="grow" data-field="${f}" value="${esc(draft[f])}" maxlength="300">${sug(f)}</div>`).join('')}
         <label class="f">Appearance</label><input type="text" data-field="appearance" value="${esc(draft.appearance)}" maxlength="300" placeholder="Height, hair, scars, clothing…">
-        <label class="f">Backstory</label><textarea data-field="backstory" rows="5" maxlength="3000" placeholder="Where are you from? Why are you in Saltmarsh?">${esc(draft.backstory)}</textarea>`;
+        <label class="f">Backstory</label><textarea data-field="backstory" rows="5" maxlength="3000" placeholder="Where are you from? Why are you in Saltmarsh?">${esc(draft.backstory)}</textarea>
+        <label class="f">🔒 Private notes for the DM (optional)</label><textarea data-field="dmNotes" rows="4" maxlength="2500" placeholder="Secrets, enemies hunting you, plot hooks you'd like the DM to reveal slowly. Your companion never sees this.">${esc(draft.dmNotes || '')}</textarea>
+        <label class="f">My advancement plan (optional, only a reminder)</label><textarea data-field="advancementPlan" rows="2" maxlength="1500" placeholder="e.g. Battle Master at 3 with Riposte; Skill Expert at 4">${esc(draft.advancementPlan || '')}</textarea>`;
       break;
     }
     case 'review': {
-      const v = validateCharacter({ ...draft, rolledSets: draft.abilityMethod === 'roll' ? draft.rolledSets : null, inventory: [] });
+      const v = validateCharacter({ ...draft, rolledSets: draft.abilityMethod === 'roll' ? draft.rolledSets : null, inventory: [] }, { settings: S() });
       let d = null, ch = null; if (v.ok) { ch = finalizeNewCharacter(JSON.parse(JSON.stringify(v.ch))); d = derive(ch); }
       body = `<h2>Review</h2>${v.ok ? `<div class="parch"><div class="row"><div class="portrait lg">${portraitHTML(draft.portrait, draft.name)}</div><div><h2 style="margin:0">${esc(draft.name)}</h2><div class="muted">${esc(RACES[draft.race].subraces?.[draft.subrace]?.name || RACES[draft.race].name)} ${esc(cls.name)} · ${esc(bg.name)} · ${esc(draft.alignment)}</div></div></div>
         <div class="grid3" style="margin-top:10px">${[['HP', d.hpMax], ['AC', d.ac], ['Speed', d.speed + ' ft'], ['Init', fmtMod(d.initiative)], ['Prof', '+' + d.pb], ['Passive', d.passivePerception]].map(([k, val]) => `<div class="stat" style="background:#fff6;border-color:#8a6a3a44"><div class="v" style="color:#5a3a12">${val}</div><div class="k" style="color:#6b5434">${k}</div></div>`).join('')}</div>
@@ -174,7 +195,12 @@ function render() {
         <p class="small"><b>Skills:</b> ${Object.entries(d.skills).filter(([, s]) => s.prof).map(([k, s]) => `${SKILL_NAMES[k]} ${fmtMod(s.bonus)}`).join(', ')}</p>
         <p class="small"><b>Attacks:</b> ${d.attacks.filter(a => a.equipped).map(a => `${a.name} ${fmtMod(a.toHit)} (${a.dmg}${a.dmgMod ? fmtMod(a.dmgMod) : ''} ${a.type})`).join('; ')}</p>
         ${d.spell ? `<p class="small"><b>Spells:</b> ${[...d.castable.cantrips, ...d.castable.leveled].map(k => SPELLS[k].n).join(', ')} · DC ${d.spell.dc}</p>` : ''}
-        <p class="small"><b>Gear:</b> ${ch.inventory.map(i => (i.qty > 1 ? i.qty + '× ' : '') + ITEMS[i.key]?.name).join(', ')}</p></div>`
+        <p class="small"><b>Gear:</b> ${ch.inventory.map(i => (i.qty > 1 ? i.qty + '× ' : '') + (i.name || ITEMS[i.key]?.name)).join(', ')}</p>
+        <p class="small"><b>Background:</b> ${esc(bg.name)} — ${esc(bg.feature[0])}${ch.tools?.length ? ' · Tools: ' + esc(ch.tools.join(', ')) : ''}${bg.tie?.options?.[ch.bgTie] ? ` · 🌊 ${esc(bg.tie.options[ch.bgTie])}` : ''}</p>
+        ${d.maneuvers.length ? `<p class="small"><b>Maneuvers:</b> ${d.maneuvers.map(k => MANEUVERS[k].name).join(', ')} (${d.superiority.count} × ${d.superiority.die})</p>` : ''}
+        ${d.mech.noBreathe || d.mech.immune?.length ? `<p class="small"><b>Special:</b> ${[d.mech.noEat && 'no food or drink', d.mech.noBreathe && "doesn't breathe", d.mech.noSleep && "doesn't sleep", ...(d.mech.immune || []).map(x => 'immune to ' + x), ...d.resist.map(x => 'resists ' + x), d.mech.moveThroughLarger && 'moves through larger creatures'].filter(Boolean).join(' · ')}</p>` : ''}
+        <p class="tiny muted">Sources: ${[...new Set([RACES[draft.race], bg, ...(draft.fightingStyles || []).map(f => FIGHTING_STYLES[f])].filter(Boolean).map(srcLabel))].join(', ')}</p>
+        ${draft.dmNotes ? '<p class="tiny muted">🔒 Private DM notes saved (hidden from your companion).</p>' : ''}</div>`
         : `<div class="panel"><h3 class="red">Almost there</h3><div class="col">${v.errors.map(e => `<button class="li" data-fix="${fixStep(e)}" style="text-align:left"><span class="grow small">⚠️ ${esc(e)}</span><span class="tiny gold">Fix →</span></button>`).join('')}</div></div>`}`;
       reviewOk = v.ok;
       break;
@@ -191,6 +217,12 @@ function bind(id) {
   const q = s => root.querySelector(s), qa = s => [...root.querySelectorAll(s)];
   const change = (fn, rerender = true) => { fn(); autoFill(); save(); if (rerender) render(); };
   q('#wback').onclick = () => { if (step === 0) { if (A.state.started && !A.me) return toast('Create a character to join the adventure.'); A.wizardOpen = false; wantsNew = false; window.dispatchEvent(new Event('saltmarsh:route')); } else { step--; render(); window.scrollTo(0, 0); } };
+  q('#charfile')?.addEventListener('change', async e => { const f = e.target.files[0]; if (!f) return; try { const j = JSON.parse(await f.text()); const c = j.format === 'saltmarsh-character' ? j.character : j; if (!c || typeof c !== 'object' || !c.race) throw new Error('Not a character file'); importCharacter(c); } catch (err) { toast('Could not import: ' + err.message, 'err'); } });
+  qa('[data-mvr]').forEach(b => b.onclick = () => change(() => toggle(draft, 'maneuvers', b.dataset.mvr, maneuversKnownCount({ ...draft, level: 1 }))));
+  qa('[data-rename]').forEach(i => i.addEventListener('input', () => { draft.itemRenames = { ...(draft.itemRenames || {}), [i.dataset.rename]: i.value }; save(); }));
+  q('#cotoggle')?.addEventListener('click', () => change(() => { draft.customOrigin = draft.customOrigin ? null : { asi: defaultOriginAsi(), skillSwap: {} }; }));
+  qa('[data-coasi]').forEach(sel => sel.onchange = () => change(() => { const vals = raceAsiValues({ ...draft, customOrigin: null }); const picks = qa('[data-coasi]').map(x => x.value); const asi = {}; picks.forEach((a, i) => { if (a) asi[a] = (asi[a] || 0) + vals[i]; }); draft.customOrigin = { ...draft.customOrigin, asi }; }));
+  qa('[data-coskill]').forEach(sel => sel.onchange = () => change(() => { const sw = { ...(draft.customOrigin?.skillSwap || {}) }; if (sel.value) sw[sel.dataset.coskill] = sel.value; else delete sw[sel.dataset.coskill]; draft.customOrigin = { ...draft.customOrigin, skillSwap: sw }; }));
   qa('[data-fix]').forEach(b => b.onclick = () => { const i = steps().indexOf(b.dataset.fix); if (i >= 0) { step = i; render(); window.scrollTo(0, 0); } });
   qa('[data-next]').forEach(b => b.onclick = () => { if (id === 'identity' && !draft.name.trim()) return toast('Give your character a name.', 'err'); step++; render(); window.scrollTo(0, 0); });
   q('#aibtn')?.addEventListener('click', () => { const p = q('#aiprompt').value.trim() || 'Surprise me with a fun character for a coastal adventure.'; A.send({ t: 'ai_assist', prompt: p }); q('#aibtn').disabled = true; q('#aibtn').textContent = '✨ The DM is imagining your hero…'; });
@@ -198,11 +230,11 @@ function bind(id) {
   qa('[data-color]').forEach(b => b.onclick = () => change(() => draft.portrait = { type: 'crest', color: b.dataset.color, icon: draft.portrait?.icon || classIcon(draft.cls) }));
   qa('[data-icon]').forEach(b => b.onclick = () => change(() => draft.portrait = { type: 'crest', color: draft.portrait?.color || COLORS[0], icon: b.dataset.icon }));
   q('#pimg')?.addEventListener('change', async e => { const f = e.target.files[0]; if (!f) return; const data = await resizeImage(f, 160); if (data.length > 58000) return toast('That image is too large even after resizing.', 'err'); change(() => draft.portrait = { type: 'image', data }); });
-  qa('[data-race]').forEach(b => b.onclick = () => change(() => { draft.race = b.dataset.race; draft.subrace = null; draft.raceAsiChoice = []; draft.raceSkills = []; draft.languages = ['Common']; draft.raceCantrip = null; }));
+  qa('[data-race]').forEach(b => b.onclick = () => change(() => { draft.race = b.dataset.race; draft.subrace = null; draft.raceAsiChoice = []; draft.raceSkills = []; draft.languages = ['Common']; draft.raceCantrip = null; if (draft.customOrigin) draft.customOrigin = { asi: defaultOriginAsi(), skillSwap: {} }; }));
   qa('[data-subrace]').forEach(b => b.onclick = () => change(() => draft.subrace = b.dataset.subrace));
   qa('[data-anc]').forEach(b => b.onclick = () => change(() => draft.ancestry = b.dataset.anc));
   qa('[data-cls]').forEach(b => b.onclick = () => change(() => { draft.cls = b.dataset.cls; draft.subclass = null; draft.skills = []; draft.expertise = []; draft.fightingStyles = []; draft.spells = { cantrips: [], known: [], prepared: [] }; draft.equipmentChoice = 0; if (draft.portrait?.type !== 'image') draft.portrait = { ...draft.portrait, icon: classIcon(draft.cls) }; if (draft.abilityMethod === 'standard') assignByPriority(STANDARD_ARRAY); }));
-  qa('[data-fs]').forEach(b => b.onclick = () => change(() => draft.fightingStyles = [b.dataset.fs]));
+  qa('[data-fs]').forEach(b => b.onclick = () => change(() => { draft.fightingStyles = [b.dataset.fs]; if (b.dataset.fs !== 'superior_technique') draft.maneuvers = []; }));
   qa('[data-method]').forEach(b => b.onclick = () => change(() => { draft.abilityMethod = b.dataset.method; if (b.dataset.method === 'standard') assignByPriority(STANDARD_ARRAY); if (b.dataset.method === 'pointbuy') draft.base = Object.fromEntries(ABILITIES.map(a => [a, 8])); if (b.dataset.method === 'roll') { draft.rolledSets = A.state.rolledSet?.sets || null; if (draft.rolledSets) assignByPriority(draft.rolledSets); } }));
   qa('[data-pb]').forEach(b => b.onclick = () => change(() => { const a = b.dataset.pb; const nv = draft.base[a] + +b.dataset.d; if (nv < 8 || nv > 15) return; const test = { ...draft.base, [a]: nv }; if (pointBuyCost(test) > POINT_BUY_BUDGET) return toast('Not enough points.'); draft.base = test; }));
   qa('[data-ab]').forEach(s => s.onchange = () => change(() => { const a = s.dataset.ab; const v = +s.value.split(':')[1]; const other = ABILITIES.find(x => x !== a && draft.base[x] === v); const old = draft.base[a]; draft.base[a] = v; if (other) draft.base[other] = old; }));
@@ -210,7 +242,11 @@ function bind(id) {
   q('#rollab')?.addEventListener('click', () => A.send({ t: 'roll_abilities' }));
   q('#reroll')?.addEventListener('click', () => A.send({ t: 'roll_abilities', reroll: true }));
   qa('[data-asich]').forEach(b => b.onclick = () => change(() => toggle(draft, 'raceAsiChoice', b.dataset.asich, RACES[draft.race].asiChoice)));
-  qa('[data-bg]').forEach(b => b.onclick = () => change(() => { draft.background = b.dataset.bg; draft.bgSkills = []; draft.skills = (draft.skills || []).filter(s => !(BACKGROUNDS[draft.background].skills || []).includes(s)); }));
+  qa('[data-bgtool]').forEach(sel => sel.onchange = () => change(() => { const t = [...(draft.bgTools || [])]; t[+sel.dataset.bgtool] = sel.value; draft.bgTools = t.filter((x, i, a) => x !== undefined); }));
+  qa('[data-bggear]').forEach(sel => sel.onchange = () => change(() => { const g = [...(draft.bgGear || [])]; g[+sel.dataset.bggear] = sel.value; draft.bgGear = g; }));
+  q('[data-bgtie]')?.addEventListener('change', e => change(() => { draft.bgTie = e.target.value; }));
+  q('#bgstory')?.addEventListener('input', e => { draft.bgStory = e.target.value; save(); });
+  qa('[data-bg]').forEach(b => b.onclick = () => change(() => { draft.background = b.dataset.bg; draft.bgSkills = []; draft.bgTools = []; draft.bgGear = []; draft.bgTie = null; draft.skills = (draft.skills || []).filter(s => !(BACKGROUNDS[draft.background].skills || []).includes(s)); }));
   qa('[data-bgsk]').forEach(b => b.onclick = () => change(() => toggle(draft, 'bgSkills', b.dataset.bgsk, 2)));
   qa('[data-sk]').forEach(b => b.onclick = () => change(() => toggle(draft, 'skills', b.dataset.sk, CLASSES[draft.cls].skillCount)));
   qa('[data-rsk]').forEach(b => b.onclick = () => change(() => toggle(draft, 'raceSkills', b.dataset.rsk, RACES[draft.race].skillChoice)));
@@ -233,3 +269,23 @@ function resizeImage(file, size) {
   return new Promise((res, rej) => { const img = new Image(); img.onload = () => { const c = document.createElement('canvas'); c.width = c.height = size; const s = Math.min(img.width, img.height); c.getContext('2d').drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size); res(c.toDataURL('image/jpeg', 0.78)); URL.revokeObjectURL(img.src); }; img.onerror = rej; img.src = URL.createObjectURL(file); });
 }
 export function startNewCharacter() { wantsNew = true; window.dispatchEvent(new Event('saltmarsh:route')); }
+
+function defaultOriginAsi() { const race = RACES[draft.race] || {}; const vals = raceAsiValues({ ...draft, customOrigin: null }); const order = PRIORITY[draft.cls] || ABILITIES; const asi = {}; vals.forEach((v, i) => { asi[order[i]] = v; }); return asi; }
+function originPanel() {
+  const race = RACES[draft.race] || {}; const co = draft.customOrigin; const vals = raceAsiValues({ ...draft, customOrigin: null });
+  const assigned = co?.asi ? Object.entries(co.asi).flatMap(([a, v]) => Array(1).fill([a, v])) : [];
+  const pickFor = i => { const v = vals[i]; const hit = assigned.filter(([, x]) => x === v).map(([a]) => a); const sameBefore = vals.slice(0, i).filter(x => x === v).length; return hit[sameBefore] || ''; };
+  return `<div class="panel" style="margin-top:10px"><div class="row spread"><h3 style="margin:0">🧬 Customizing Your Origin <span class="tiny muted">(Tasha's)</span></h3><button class="switch ${co ? 'on' : ''}" id="cotoggle" aria-label="Customize origin"></button></div>
+    <p class="small muted">Move your racial ability bonuses to any abilities and swap racial skill proficiencies. Your culture, not your blood, shaped your talents.</p>
+    ${co ? `${vals.map((v, i) => `<div class="row" style="margin:4px 0"><span class="grow small">Racial bonus +${v}</span><select data-coasi="${i}" style="width:150px"><option value="">—</option>${ABILITIES.map(a => `<option value="${a}" ${pickFor(i) === a ? 'selected' : ''}>${ABILITY_NAMES[a]}</option>`).join('')}</select></div>`).join('')}
+      ${(race.skills || []).map(sk => `<div class="row" style="margin:4px 0"><span class="grow small">Swap ${SKILL_NAMES[sk]} for</span><select data-coskill="${sk}" style="width:150px"><option value="">(keep ${SKILL_NAMES[sk]})</option>${Object.keys(SKILLS).filter(x => x !== sk).map(x => `<option value="${x}" ${co.skillSwap?.[sk] === x ? 'selected' : ''}>${SKILL_NAMES[x]}</option>`).join('')}</select></div>`).join('')}` : ''}</div>`;
+}
+function importCharacter(c) {
+  const keep = { playerId: A.you, id: draft.id };
+  const allowedKeys = Object.keys(newCharacter(A.you)).filter(k => !['inventory', 'hp', 'resources', 'effects', 'level', 'xp', 'conditions', 'slotsUsed', 'deathSaves', 'hitDiceUsed', 'levelUpPending', 'dead', 'stable', 'concentration', 'feats', 'featSkills', 'asi', 'hpRolls'].includes(k));
+  for (const k of allowedKeys) if (c[k] !== undefined) draft[k] = structuredClone(c[k]);
+  Object.assign(draft, keep);
+  if (!ok(RACES[draft.race])) toast(`${RACES[draft.race]?.name || draft.race} is disabled in this campaign's sourcebooks — ask the host or pick another race.`, 'err', 6000);
+  if (draft.abilityMethod === 'roll') draft.abilityMethod = 'standard';
+  autoFill(); step = 1; save(); render(); toast(`Imported ${draft.name || 'character'} — review each step.`, 'gold', 4000);
+}

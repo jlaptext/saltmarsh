@@ -7,3 +7,8 @@ worker/.dev.vars
 Thumbs.db
 
 worker/wrangler.mock.toml
+
+# Private campaign content (book summaries, monsters, DM secrets). Never commit.
+worker/src/content/book.js
+
+characters/

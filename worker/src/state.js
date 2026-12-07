@@ -1,9 +1,13 @@
 // Campaign state shape, SQLite schema migrations, and per-player view filtering.
 import { MAP_LOCATIONS, initialWorld } from './campaign.js';
 import { derive } from '../../frontend/js/rules/engine.js';
+import { MANEUVERS } from '../../frontend/js/rules/expansions.js';
+import { defaultSources, defaultOptional, normalizeSources, normalizeOptional } from '../../frontend/js/rules/sources.js';
 import { hpOf, maxHpOf, condsOf, acOf, isDown } from '../../frontend/js/rules/combat.js';
+import { BACKGROUND_RENAMES_V3 } from '../../frontend/js/rules/saltmarsh.js';
+import { newShip, SHIP_TYPES } from '../../frontend/js/rules/ships.js';
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 3;
 
 // Durable Object SQLite schema. Applied in order; current version kept in the meta table.
 export const MIGRATIONS = [
@@ -22,7 +26,7 @@ export function newState({ campaignId, code, hostName }) {
     version: STATE_VERSION, campaignId, code, createdAt: Date.now(), lastActivity: Date.now(), phase: 'creation',
     players: { p1: { name: String(hostName || 'Player 1').slice(0, 24), tokenHash: null, host: true, ready: false, joinedAt: Date.now() }, p2: null },
     characters: { p1: null, p2: null }, drafts: { p1: null, p2: null }, rolledSets: { p1: null, p2: null },
-    settings: { narration: 'medium', difficulty: 'standard', tone: 'balanced', leveling: 'xp', rules: 'beginner', showDCs: false, combatNarration: true },
+    settings: { narration: 'medium', difficulty: 'standard', tone: 'balanced', leveling: 'xp', rules: 'beginner', showDCs: false, combatNarration: true, sources: defaultSources(), optional: defaultOptional() },
     world: initialWorld(), environment: { underwater: false, light: 'bright' },
     locations, quests: [], clues: [], npcs: {}, secrets: [], companions: [], ship: null,
     partyInventory: [], partyCurrency: { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 }, shop: null, combat: null,
@@ -33,6 +37,40 @@ export function newState({ campaignId, code, hostName }) {
 }
 
 const ENEMY_PUBLIC = c => ({ id: c.id, kind: c.kind, name: c.name, x: c.x, y: c.y, type: c.type, portrait: c.portrait, dead: c.dead, fled: c.fled, init: c.init });
+
+// Upgrades older saved campaigns in place (v1.0/v1.1 → v1.2). Safe to run on every load.
+export function migrateState(state) {
+  if (!state) return state;
+  state.settings = state.settings || {};
+  state.settings.sources = normalizeSources(state.settings.sources);
+  state.settings.optional = normalizeOptional(state.settings.optional);
+  for (const ch of Object.values(state.characters || {})) if (ch) { ch.maneuvers ||= []; ch.featSkills ||= []; ch.itemRenames ||= {}; ch.autoManeuvers ||= { riposte: true, parry: true, brace: true }; if (ch.glamourForm == null) ch.glamourForm = ''; if (ch.dmNotes == null) ch.dmNotes = ''; }
+  // v3 (1.3): book backgrounds replace the house Fisher/Smuggler (existing characters keep their old version),
+  // new map locations, corrected map facts, and the full ship model.
+  if ((state.version || 1) < 3) {
+    for (const ch of [...Object.values(state.characters || {}), ...Object.values(state.drafts || {})]) if (ch && BACKGROUND_RENAMES_V3[ch.background]) ch.background = BACKGROUND_RENAMES_V3[ch.background];
+    if (state.ship && !state.ship.type) state.ship = upgradeLegacyShip(state.ship);
+  }
+  for (const ch of Object.values(state.characters || {})) if (ch) { ch.bgTools ||= []; ch.bgGear ||= []; if (ch.bgTie === undefined) ch.bgTie = null; if (ch.bgStory == null) ch.bgStory = ''; }
+  state.locations ||= {};
+  for (const [k, v] of Object.entries(MAP_LOCATIONS)) {
+    if (!state.locations[k]) state.locations[k] = { ...v, visited: false, notes: [] };
+    else if (['seaton', 'wicker_goat', 'burle', 'town_hall'].includes(k)) Object.assign(state.locations[k], { name: v.name, x: v.x, y: v.y, desc: v.desc });
+  }
+  state.environment ||= { underwater: false, light: 'bright' };
+  state.version = Math.max(state.version || 1, STATE_VERSION);
+  return state;
+}
+
+// Old ships were a single hull number; map them onto the closest stat block and keep their name, notes and crew names.
+export function upgradeLegacyShip(old) {
+  const max = +old.maxHp || 100; const type = max <= 60 ? 'rowboat' : max <= 150 ? 'keelboat' : max <= 350 ? 'sailing_ship' : 'warship';
+  const ship = newShip(type, old.name, { note: old.note || '' });
+  const hullMax = SHIP_TYPES[type].components.find(c => c.key === 'hull').hp;
+  ship.components.hull.hp = Math.max(0, Math.round(hullMax * Math.min(1, (+old.hp || 0) / max)));
+  ship.legacyCrew = (old.crew || []).slice(0, 20); ship.legacyUpgrades = (old.upgrades || []).slice(0, 20);
+  return ship;
+}
 
 export function viewFor(state, pid, extra = {}) {
   const v = {
@@ -54,6 +92,7 @@ export function viewFor(state, pid, extra = {}) {
     if (!ch) { v.characters[k] = null; continue; }
     const c = { ...ch, inventory: ch.inventory.map(publicItem) };
     delete c.trueData;
+    if (k !== pid) { delete c.dmNotes; delete c.advancementPlan; } // private to the owning player and the DM
     v.characters[k] = c;
   }
   if (state.combat) {
@@ -88,6 +127,7 @@ export function partyForPrompt(state) {
     const items = ch.inventory.filter(i => i.equipped || i.magic || i.quest).map(i => i.name || i.key).slice(0, 10).join(', ');
     out.push(`[${pid}] ${ch.name} — ${ch.race}${ch.subrace ? '/' + ch.subrace : ''} ${ch.cls}${ch.subclass ? ' (' + ch.subclass + ')' : ''} L${ch.level} | HP ${ch.hp.cur}/${ch.hp.max}${ch.hp.temp ? ' +' + ch.hp.temp + 'tmp' : ''} AC ${d.ac} Spd ${d.speed} PP ${d.passivePerception} | STR ${d.abilities.str} DEX ${d.abilities.dex} CON ${d.abilities.con} INT ${d.abilities.int} WIS ${d.abilities.wis} CHA ${d.abilities.cha}
    skills: ${sk}${slots ? ' | slots ' + slots : ''}${d.castable.leveled.length ? ' | spells: ' + d.castable.leveled.join(', ') : ''}${d.castable.cantrips.length ? ' | cantrips: ' + d.castable.cantrips.join(', ') : ''}
+   ${d.superiority.count ? `superiority ${d.superiorityLeft}/${d.superiority.count} ${d.superiority.die} | maneuvers: ${d.maneuvers.map(k => MANEUVERS[k].name).join(', ')} | ` : ''}${(ch.feats || []).length ? 'feats: ' + ch.feats.join(', ') + ' | ' : ''}size ${d.size}${ch.breath != null && state.environment?.underwater ? ` | breath ${Math.max(0, ch.breath)} rounds` : ''}
    gear: ${items} | gp ${ch.currency.gp}${ch.conditions.length ? ' | CONDITIONS: ' + ch.conditions.join(', ') : ''}${ch.dead ? ' | DEAD' : ''}${ch.hp.cur <= 0 && !ch.dead ? (ch.stable ? ' | 0 HP, stable' : ' | DYING') : ''}${ch.inspiration ? ' | has Inspiration' : ''}${ch.concentration ? ' | concentrating on ' + ch.concentration.name : ''}
    persona: ${[ch.background, ch.alignment, ch.traits, ch.ideals, ch.bonds, ch.flaws].filter(Boolean).join(' / ').slice(0, 380)}
    backstory: ${(ch.backstory || '').slice(0, 300)}`);

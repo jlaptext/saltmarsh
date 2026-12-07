@@ -2,7 +2,7 @@
 import { esc, modal, toast, fmtMod, promptBox } from './dom.js';
 import { SPELLS, SCHOOL_COLORS, spellsForClass } from '../rules/spells.js';
 import { CLASSES } from '../rules/data.js';
-import { castableSpells, slotsAvailable, spellcasting, domainSpells, resourcesMax } from '../rules/engine.js';
+import { castableSpells, slotsAvailable, spellcasting, domainSpells, resourcesMax, racialSpellResource } from '../rules/engine.js';
 import { glossary } from './sheet.js';
 
 let A, el;
@@ -33,18 +33,20 @@ function spellModal(k) {
   const s = SPELLS[k]; const ch = A.me; const avail = slotsAvailable(ch); const inCombat = A.state.combat?.phase === 'active';
   const levels = s.l === 0 ? [] : Object.entries(avail).filter(([l, n]) => n > 0 && +l >= s.l).map(([l]) => +l);
   const needsTarget = s.m?.heal || (s.m?.buff && !s.m.self) || s.m?.cure || s.m?.stabilize || s.m?.revive;
+  const rres = racialSpellResource(ch, k); const rr = rres ? resourcesMax(ch)[rres.resource] : null; const rrLeft = rr ? rr.max - (ch.resources?.[rres.resource] || 0) : 0;
   const m = modal(`<h2>${esc(s.n)}</h2><p class="small muted">${s.l ? 'Level ' + s.l : 'Cantrip'} ${esc(s.school)} · ${castLabel(s.ct)} · ${s.rng === 0 ? 'Self' : s.rng === 5 ? 'Touch' : s.rng + ' ft'} · ${esc(s.dur)}</p><p>${esc(s.desc)}</p>
     ${s.c ? '<p class="small gold" data-g="concentration">Concentration — casting another concentration spell ends this one. ⓘ</p>' : ''}
     ${inCombat ? '<p class="small">In combat, cast from the ✨ Cast button on your turn.</p>' : `
       ${levels.length > 1 ? `<label class="f">Slot level</label><div class="seg">${levels.map((l, i) => `<button class="${i === 0 ? 'on' : ''}" data-lv="${l}">Level ${l}</button>`).join('')}</div>` : ''}
       ${needsTarget && A.partner ? `<label class="f">Target</label><div class="seg"><button class="on" data-tg="${A.you}">Me</button><button data-tg="${A.partnerId}">${esc(A.partner.name)}</button></div>` : ''}
       <label class="f">Details for the DM (optional)</label><input id="note" type="text" placeholder="e.g. on the locked chest">
-      <div class="col" style="margin-top:10px">${s.l === 0 || levels.length ? `<button class="btn gold" id="cast">✨ Cast ${esc(s.n)}</button>` : '<p class="small red">No spell slots left for this spell.</p>'}${s.ritual ? '<button class="btn" id="ritual">Cast as a ritual (no slot, +10 min)</button>' : ''}</div>`}`);
+      <div class="col" style="margin-top:10px">${rres ? `<p class="small gold">${esc(rr.name)}: ${rrLeft}/${rr.max} left (long rest). ${esc(rres.note || '')}${ch.glamourForm ? ' Form: ' + esc(ch.glamourForm) : ''}</p>` : ''}${rres && rrLeft > 0 ? `<button class="btn gold" id="castracial">✨ Cast with ${esc(rr.name)}</button>` : ''}${s.l === 0 || levels.length ? `<button class="btn ${rres ? '' : 'gold'}" id="cast">✨ Cast ${esc(s.n)}${rres ? ' with a spell slot' : ''}</button>` : rres ? '' : '<p class="small red">No spell slots left for this spell.</p>'}${s.ritual ? '<button class="btn" id="ritual">Cast as a ritual (no slot, +10 min)</button>' : ''}</div>`}`);
   let level = levels[0], target = needsTarget ? A.you : null;
   m.el.querySelectorAll('[data-lv]').forEach(b => b.onclick = () => { level = +b.dataset.lv; m.el.querySelectorAll('[data-lv]').forEach(x => x.classList.toggle('on', x === b)); });
   m.el.querySelectorAll('[data-tg]').forEach(b => b.onclick = () => { target = b.dataset.tg; m.el.querySelectorAll('[data-tg]').forEach(x => x.classList.toggle('on', x === b)); });
   m.el.querySelector('[data-g]')?.addEventListener('click', () => glossary('concentration'));
-  m.el.querySelector('#cast')?.addEventListener('click', () => { A.send({ t: 'cast', spell: k, level, target, note: m.el.querySelector('#note').value }); m.close(); });
+  m.el.querySelector('#cast')?.addEventListener('click', () => { A.send({ t: 'cast', spell: k, level, target, useRacial: false, note: m.el.querySelector('#note').value }); m.close(); });
+  m.el.querySelector('#castracial')?.addEventListener('click', () => { A.send({ t: 'cast', spell: k, useRacial: true, target, note: m.el.querySelector('#note').value }); m.close(); });
   m.el.querySelector('#ritual')?.addEventListener('click', () => { A.send({ t: 'cast', spell: k, ritual: true, target, note: m.el.querySelector('#note').value }); m.close(); });
 }
 

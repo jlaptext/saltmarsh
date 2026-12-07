@@ -29,6 +29,8 @@ export const GLOSSARY = {
   attunement: ['Attunement', 'Some magic items must be bonded with during a short rest before they work. You can be attuned to at most three items.'],
   xp: ['Experience Points', 'Earned by overcoming challenges. Enough XP raises your level, making you stronger.'],
   expertise: ['Expertise', 'You add double your proficiency bonus to this skill.'],
+  superiority: ['Superiority Dice', 'Battle Masters (and anyone with Superior Technique or Martial Adept) spend these dice to fuel maneuvers. Each maneuver adds the die to an attack, damage, AC or a check. Dice return after a short or long rest.'],
+  maneuver_dc: ['Maneuver Save DC', 'Targets of maneuvers like Trip or Menacing Attack roll a save against 8 + proficiency bonus + your STR or DEX modifier.'],
   str: ['Strength', 'Raw physical power: lifting, climbing, grappling, melee weapon attacks.'],
   dex: ['Dexterity', 'Agility and reflexes: dodging, sneaking, ranged and finesse weapons, AC in light armor.'],
   con: ['Constitution', 'Health and endurance: adds to your HP every level and helps hold concentration.'],

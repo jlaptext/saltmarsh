@@ -1,7 +1,11 @@
 // AI Dungeon Master: prompt assembly, Cloudflare Workers AI binding, structured JSON output, and a mock DM for offline testing.
+import { CONTENT } from './content/index.js'; // registers private book monsters before the prompt is built
 import { CAMPAIGN_BIBLE } from './campaign.js';
 import { partyForPrompt } from './state.js';
-import { MONSTER_KEYS, MONSTERS } from '../../frontend/js/rules/monsters.js';
+import { relevantRules, dmCharacterNotes, bookContext, tieContext } from './rules-context.js';
+import { MONSTERS } from '../../frontend/js/rules/monsters.js';
+import { SALTMARSH_MAGIC_ITEMS } from '../../frontend/js/rules/saltmarsh.js';
+import { SHIP_TYPE_KEYS } from '../../frontend/js/rules/ships.js';
 import { encounterBudget } from '../../frontend/js/rules/engine.js';
 import { combatSummary } from '../../frontend/js/rules/combat.js';
 import { clip } from './util.js';
@@ -31,9 +35,11 @@ CORE PRINCIPLES
 
 ${CAMPAIGN_BIBLE}
 
-MONSTER KEYS (stat blocks known to the engine): ${MONSTER_KEYS.map(k => `${k}(CR ${MONSTERS[k].cr})`).join(', ')}.
+MONSTER KEYS (stat blocks known to the engine): ${Object.keys(MONSTERS).map(k => `${k}(CR ${MONSTERS[k].cr})`).join(', ')}.${CONTENT.BOOK_LOADED ? `
+The host's private Ghosts of Saltmarsh digest is loaded (${CONTENT.BOOK_PAGES}); a BOOK SETTING block appears in each turn's context and is authoritative for names, places and facts. Never quote it at length or reveal DM secrets to players.` : ''}
+SHIPS: types ${SHIP_TYPE_KEYS.join(', ')}. Give the party a ship with mutation ship {kind:'create', ship_type, name}. Sea travel: each day at sea use ship {kind:'sea_day'}; storms, fog, fire, infestation, crew conflict and whirlpools are resolved by ship {kind:'hazard'} — never invent the dice yourself. REGIONS: set environment {region} to hool_marshes, drowned_forest, dreadwood_fringe, dreadwood_middle, dreadwood_deeps, dunwater, azure_sea, coast, silverstand or saltmarsh; the engine applies regional rest and light rules. DISEASE: mutation disease {target, key, kind:'infect'|'cure'}.
 For custom enemies give: name, ac, hp (number), attacks [{n, b (to-hit), d (damage dice like "1d8+2"), t (damage type), range (ft, optional)}], cr.
-ITEM KEYS you may use with give_item: potion_healing, potion_greater_healing, potion_water_breathing, rations, torch, rope_hempen, arrows, bolts, dagger, shortsword, longsword, rapier, spear, trident, net, crossbow bolts, shield, leather, chain_shirt, healers_kit, thieves_tools, holy_water, antitoxin, spyglass, diving_helm, shell_charm, lantern_hooded, oil, book. Otherwise give a custom item with name/desc and optional magic properties (bonus +1..+3, acBonus, attunement, rarity).`;
+ITEM KEYS you may use with give_item: potion_healing, potion_greater_healing, potion_water_breathing, rations, torch, rope_hempen, arrows, bolts, dagger, shortsword, longsword, rapier, spear, trident, net, crossbow bolts, shield, leather, chain_shirt, healers_kit, thieves_tools, holy_water, antitoxin, spyglass, diving_helm, shell_charm, lantern_hooded, oil, book, fishing_tackle, carpenters_tools, ${SALTMARSH_MAGIC_ITEMS.join(', ')}. Otherwise give a custom item with name/desc and optional magic properties (bonus +1..+3, acBonus, attunement, rarity).`;
 
 const STR = { type: 'string' }; const INT = { type: 'integer' }; const BOOL = { type: 'boolean' };
 export const DM_TOOL = {
@@ -55,13 +61,13 @@ export const DM_TOOL = {
         type: 'array', description: 'State changes. Each item has an "op" plus fields.',
         items: {
           type: 'object', properties: {
-            op: { type: 'string', enum: ['damage', 'heal', 'temp_hp', 'condition', 'give_item', 'remove_item', 'identify_item', 'currency', 'xp', 'level_up', 'inspiration', 'quest', 'clue', 'npc', 'location', 'move_party', 'time', 'remember', 'secret', 'reveal_secret', 'start_combat', 'add_enemies', 'end_combat', 'enemy_flee', 'combat_cost', 'companion', 'ship', 'shop', 'close_shop', 'rest', 'chapter', 'environment', 'party_split', 'spend_slot', 'use_resource', 'exhaustion'] },
+            op: { type: 'string', enum: ['damage', 'heal', 'temp_hp', 'condition', 'give_item', 'remove_item', 'identify_item', 'currency', 'xp', 'level_up', 'inspiration', 'quest', 'clue', 'npc', 'location', 'move_party', 'time', 'remember', 'secret', 'reveal_secret', 'start_combat', 'add_enemies', 'end_combat', 'enemy_flee', 'combat_cost', 'companion', 'ship', 'shop', 'close_shop', 'rest', 'chapter', 'environment', 'party_split', 'spend_slot', 'use_resource', 'exhaustion', 'disease'] },
             target: { type: 'string', description: 'p1, p2, party, both, a combatant id, or companion id' },
             amount: {}, dice: STR, type: STR, add: STR, remove: STR, key: STR, name: STR, qty: INT, desc: STR, id: STR,
             gp: INT, sp: INT, cp: INT, pp: INT, reason: STR, title: STR, status: STR, objective: STR, note: STR, text: STR, role: STR, attitude: STR, location: STR,
             hours: { type: 'number' }, minutes: INT, weather: STR, importance: INT, tags: STR, enemies: { type: 'array', items: { type: 'object' } }, surprise: BOOL, scene: STR,
             kind: STR, monster: STR, hp: {}, ac: INT, magic: { type: 'object' }, items: { type: 'array', items: { type: 'object' } }, underwater: BOOL, light: STR, value: BOOL, level: INT,
-            action: STR, discovered: BOOL, region: STR, parent: STR, done: { type: 'string', description: 'quest: text of an objective now completed' }, giver: STR,
+            action: STR, discovered: BOOL, region: STR, parent: STR, component: STR, hazard: STR, dc: INT, rank: INT, ship_type: STR, crew: INT, quality: INT, days: INT, officer_name: STR, officer_mod: INT, choice: STR, size: STR, wind: STR, advantage: STR, at: STR, in_port: BOOL, armed: BOOL, done: { type: 'string', description: 'quest: text of an objective now completed' }, giver: STR,
           }, required: ['op'],
         },
       },
@@ -72,7 +78,7 @@ export const DM_TOOL = {
 
 const CHAR_TOOL = {
   name: 'character_suggestion', description: 'A complete level-1 character concept using SRD options.',
-  input_schema: { type: 'object', properties: { name: STR, race: { type: 'string', enum: ['human', 'dwarf', 'elf', 'halfling', 'dragonborn', 'gnome', 'half_elf', 'half_orc', 'tiefling'] }, cls: { type: 'string', enum: ['barbarian', 'bard', 'cleric', 'druid', 'fighter', 'monk', 'paladin', 'ranger', 'rogue', 'sorcerer', 'warlock', 'wizard'] }, background: { type: 'string', enum: ['acolyte', 'dockhand', 'smuggler', 'fisher', 'town_watch', 'wandering_scholar', 'noble_exile', 'marsh_hermit'] }, alignment: STR, ability_priority: { type: 'array', items: { type: 'string', enum: ['str', 'dex', 'con', 'int', 'wis', 'cha'] } }, skills: { type: 'array', items: STR }, traits: STR, ideals: STR, bonds: STR, flaws: STR, appearance: STR, backstory: STR, portrait_color: STR }, required: ['name', 'race', 'cls', 'background', 'ability_priority', 'traits', 'ideals', 'bonds', 'flaws', 'appearance', 'backstory'] },
+  input_schema: { type: 'object', properties: { name: STR, race: { type: 'string', enum: ['human', 'dwarf', 'elf', 'halfling', 'dragonborn', 'gnome', 'half_elf', 'half_orc', 'tiefling', 'wechselkind'] }, cls: { type: 'string', enum: ['barbarian', 'bard', 'cleric', 'druid', 'fighter', 'monk', 'paladin', 'ranger', 'rogue', 'sorcerer', 'warlock', 'wizard'] }, background: { type: 'string', enum: ['acolyte', 'charlatan', 'criminal', 'entertainer', 'folk_hero', 'guild_artisan', 'hermit', 'noble', 'outlander', 'sage', 'sailor', 'soldier', 'urchin', 'fisher', 'marine', 'shipwright', 'smuggler', 'dockhand', 'town_watch'] }, alignment: STR, ability_priority: { type: 'array', items: { type: 'string', enum: ['str', 'dex', 'con', 'int', 'wis', 'cha'] } }, skills: { type: 'array', items: STR }, traits: STR, ideals: STR, bonds: STR, flaws: STR, appearance: STR, backstory: STR, portrait_color: STR }, required: ['name', 'race', 'cls', 'background', 'ability_priority', 'traits', 'ideals', 'bonds', 'flaws', 'appearance', 'backstory'] },
 };
 
 // ---------------------------------------------------------------- context
@@ -92,15 +98,19 @@ export function buildContext(state, { recent, memories, refs, input }) {
   const clues = state.clues.slice(-12).map(c => `- ${c.title}: ${clip(c.text, 160)}`).join('\n') || '(none)';
   const secrets = state.secrets.filter(x => !x.revealed).slice(-12).map(x => `- [${x.id}] ${x.text}`).join('\n') || '(none recorded)';
   const comps = state.companions.filter(c => c.active).map(c => `${c.name} [${c.id}] (${c.monster || 'custom'}) HP ${c.hp}/${c.maxHp}${c.note ? ' — ' + c.note : ''}`).join('; ') || 'none';
-  const ship = state.ship ? `${state.ship.name}: hull ${state.ship.hp}/${state.ship.maxHp}, AC ${state.ship.ac}, speed ${state.ship.speed}, crew ${(state.ship.crew || []).length}${state.ship.upgrades?.length ? ', upgrades ' + state.ship.upgrades.join(', ') : ''}` : 'none';
+  const ship = state.ship ? (state.ship.type ? `${state.ship.name} (see RULES IN PLAY)` : `${state.ship.name}: hull ${state.ship.hp}/${state.ship.maxHp}`) : 'none';
   const combat = state.combat ? JSON.stringify(combatSummary(state)) : 'none';
   const parts = [
     `SETTINGS: narration length ${NARR[s.narration] || NARR.medium}; difficulty ${s.difficulty}; tone ${s.tone}; leveling ${s.leveling}; rules mode ${s.rules}.`,
-    `WORLD: ${hourText(w)}; season ${w.season}; weather: ${w.weather}; location: ${w.locationName} [${w.location}]; chapter: ${w.chapter}; party ${w.partySplit ? 'SPLIT' : 'together'}; environment: ${state.environment.underwater ? 'UNDERWATER' : 'surface'}, light ${state.environment.light}.`,
+    `WORLD: ${hourText(w)}; season ${w.season}; weather: ${w.weather}; location: ${w.locationName} [${w.location}]; chapter: ${w.chapter}; party ${w.partySplit ? 'SPLIT' : 'together'}; environment: ${state.environment.underwater ? 'UNDERWATER' : 'surface'}${state.environment.region ? ', region ' + state.environment.region : ''}, light ${state.environment.light}.`,
     `PARTY:\n${partyForPrompt(state)}`,
     `COMPANIONS: ${comps} | SHIP: ${ship}${state.shop ? ` | OPEN SHOP: ${state.shop.name}` : ''}`,
     `COMBAT: ${combat}`,
-    `ENCOUNTER BUDGET (XP for these 2 PCs, ${s.difficulty}): easy ${Math.round(b.easy * diffMul)}, medium ${Math.round(b.medium * diffMul)}, hard ${Math.round(b.hard * diffMul)}, deadly ${Math.round(b.deadly * diffMul)}. Remember multiple monsters count for more.`,
+    s.optional?.twoPlayerScaling === false ? 'ENCOUNTER SCALING: off — run published encounters as written; offer retreat or allies if a fight is overwhelming.' : `ENCOUNTER BUDGET (XP for these 2 PCs, ${s.difficulty}): easy ${Math.round(b.easy * diffMul)}, medium ${Math.round(b.medium * diffMul)}, hard ${Math.round(b.hard * diffMul)}, deadly ${Math.round(b.deadly * diffMul)}. Remember multiple monsters count for more.`,
+    `RULES IN PLAY (already enforced by the engine):\n${relevantRules(state)}`,
+    bookContext(state, String(recent || '').slice(-3000) + ' ' + String(input || '')) ? `BOOK SETTING (private campaign digest — facts to use, never read aloud; DM secrets stay hidden until discovered):\n${bookContext(state, String(recent || '').slice(-3000) + ' ' + String(input || ''))}` : '',
+    tieContext(state) ? `BACKGROUND TIES TO SALTMARSH (players know only the short label; reveal details through play):\n${tieContext(state)}` : '',
+    dmCharacterNotes(state) ? `PLAYER-WRITTEN HOOKS FOR THE DM (private: weave in gradually, never reveal secrets early, never decide a character's actions, words or feelings):\n${dmCharacterNotes(state)}` : '',
     `ACTIVE QUESTS:\n${quests}${done ? '\nPAST QUESTS: ' + done : ''}`,
     `NPCS KNOWN:\n${npcs}`,
     `KNOWN LOCATIONS: ${locs}\nUNDISCOVERED MAP LOCATIONS (reveal with mutation location {key, discovered:true}): ${hiddenLocs}`,
@@ -218,7 +228,7 @@ export async function recap(env, state, recentText) {
 export async function characterAssist(env, prompt) {
   if (isMock(env)) return { result: { name: 'Marin Saltweather', race: 'half_elf', cls: 'bard', background: 'dockhand', alignment: 'Chaotic Good', ability_priority: ['cha', 'dex', 'con', 'wis', 'int', 'str'], skills: ['persuasion', 'performance', 'insight'], traits: 'I know a shanty for every occasion.', ideals: 'Freedom. The sea belongs to no one.', bonds: 'My sister vanished on a fishing run; I will learn why.', flaws: 'I can\'t resist a dare.', appearance: 'Wind-tangled auburn hair, a salt-stained blue coat, a battered lute.', backstory: 'Raised on the Saltmarsh docks, Marin sang for coin in the Wicker Goat until the night strange lights on the cliffs took his sister\'s boat.', portrait_color: '#2a6f9f' }, usage: {}, model: 'mock' };
   const model = env.SUMMARY_MODEL || DEFAULT_MODEL;
-  const r = await callWorkersAI(env, { model, system: 'You help new and experienced players build D&D 5e characters for a Ghosts of Saltmarsh campaign (coastal fishing town, smugglers, sea monsters). Use only the listed SRD races/classes. Make backstories hook into the coastal setting. Keep text short and evocative.', messages: [{ role: 'user', content: `Player request: ${clip(prompt, 600)}\nReturn the character_suggestion JSON object.` }], tools: [CHAR_TOOL], maxTokens: 900 });
+  const r = await callWorkersAI(env, { model, system: 'You help new and experienced players build D&D 5e characters for a Ghosts of Saltmarsh campaign (coastal fishing town, smugglers, sea monsters). Use only the listed races, classes and backgrounds (2014 rules). Make backstories hook into the coastal setting. Keep text short and evocative.', messages: [{ role: 'user', content: `Player request: ${clip(prompt, 600)}\nReturn the character_suggestion JSON object.` }], tools: [CHAR_TOOL], maxTokens: 900 });
   return { result: r.input, usage: r.usage, model };
 }
 
@@ -256,6 +266,9 @@ export function mockDM(state, ctx) {
     return out;
   }
   if (/search|investigate|look|examine|inspect/.test(lower)) { out.narration = `${names[actor]} searches carefully…`; out.roll_requests = [{ player: actor, type: 'skill', skill: /search|investigate|examine/.test(lower) ? 'investigation' : 'perception', dc: 12, reason: 'Search the area' }]; out.awaiting = { players: [actor], mode: 'one' }; return out; }
+  if (/buy a ship|our own ship|charter a ship/.test(lower) && !state.ship) { out.narration = 'The harbormaster hands over the deed to a weathered sailing ship.'; out.mutations.push({ op: 'ship', kind: 'create', ship_type: 'sailing_ship', name: 'Gull\'s Wager' }); return out; }
+  if (/storm/.test(lower) && state.ship) { out.narration = 'Black clouds boil up over the Azure Sea.'; out.mutations.push({ op: 'ship', kind: 'port', value: false }, { op: 'ship', kind: 'hazard', hazard: 'storm', dc: 15 }); return out; }
+  if (/camp in the marsh|into the hool/.test(lower)) { out.narration = 'Reeds close around you; the air hums with insects.'; out.mutations.push({ op: 'environment', region: 'hool_marshes' }, { op: 'rest', kind: 'short' }); return out; }
   if (/milestone/.test(lower)) { out.narration = 'You feel your experiences settle into new skill.'; out.mutations.push({ op: 'level_up', target: 'both' }); return out; }
   if (/short rest/.test(lower)) { out.narration = 'You find a quiet corner and catch your breath for an hour.'; out.mutations.push({ op: 'rest', kind: 'short' }); return out; }
   if (/long rest|sleep/.test(lower)) { out.narration = 'You rent rooms above the tavern and sleep soundly.'; out.mutations.push({ op: 'rest', kind: 'long' }); return out; }

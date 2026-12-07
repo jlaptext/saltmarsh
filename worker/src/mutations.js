@@ -1,10 +1,12 @@
 // Validates and applies AI-proposed state changes. The AI can only change the world through these ops.
 import { applyDamageToCharacter, healCharacter, makeItem, itemInfo, levelForXp, rollExpr, isDiceExpr, clamp, shortRest, longRest, spendSlot, useResource, spendGp, uid, derive } from '../../frontend/js/rules/engine.js';
-import { startCombat, addEnemies, damageCombatant, checkCombatEnd } from '../../frontend/js/rules/combat.js';
+import { startCombat, addEnemies, damageCombatant, checkCombatEnd, breathTick, resetBreath } from '../../frontend/js/rules/combat.js';
+import { raceMech } from '../../frontend/js/rules/engine.js';
 import { CONDITIONS } from '../../frontend/js/rules/data.js';
 import { ITEMS } from '../../frontend/js/rules/items.js';
 import { MONSTERS } from '../../frontend/js/rules/monsters.js';
 import { clip } from './util.js';
+import { shipOp, onDaysPassed, beforeRest, afterLongRest, setRegion, settleDiseases, cureDisease } from './sea.js';
 
 const slug = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || uid('k');
 const num = (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
@@ -53,6 +55,7 @@ export function applyMutations(state, muts, { rng, actor } = {}) {
   for (const m of muts.slice(0, 40)) {
     try { applyOne(state, m, rng, events, flags, actor); } catch (e) { flags.errors.push(`${m?.op}: ${e.message}`); }
   }
+  events.push(...settleDiseases(state, rng));
   return { events, flags };
 }
 
@@ -93,7 +96,9 @@ function applyOne(state, m, rng, events, flags, actor) {
       }
       break;
     }
-    case 'exhaustion': { for (const t of targetsOf(state, m.target)) if (t.kind === 'pc') { const ch = state.characters[t.id]; ch.exhaustion = clamp((ch.exhaustion || 0) + Math.round(num(m.amount, 1)), 0, 6); if (ch.exhaustion >= 6) ch.dead = true; events.push({ kind: 'system', icon: '😮‍💨', text: `${ch.name}'s exhaustion is now level ${ch.exhaustion}.` }); } break; }
+    case 'exhaustion': { for (const t of targetsOf(state, m.target)) if (t.kind === 'pc') { const ch = state.characters[t.id];
+      const why = String(m.reason || m.note || m.text || ''); const mech = raceMech(ch);
+      if ((mech.noEat && /starv|hunger|food/i.test(why)) || (mech.noDrink && /thirst|dehydrat|water/i.test(why)) || (mech.noSleep && /sleep|rest|tired|fatigue from no/i.test(why)) || (mech.noBreathe && /suffocat|drown|air|breath/i.test(why))) { events.push({ kind: 'system', icon: '🪆', text: `${ch.name} is unaffected — they don't need to eat, drink, breathe or sleep.` }); flags.errors.push('racial immunity blocked exhaustion'); continue; } ch.exhaustion = clamp((ch.exhaustion || 0) + Math.round(num(m.amount, 1)), 0, 6); if (ch.exhaustion >= 6) ch.dead = true; events.push({ kind: 'system', icon: '😮‍💨', text: `${ch.name}'s exhaustion is now level ${ch.exhaustion}.` }); } break; }
     case 'give_item': {
       const qty = clamp(Math.round(num(m.qty, 1)), 1, 99);
       const targets = m.target === 'party' ? ['party'] : targetsOf(state, m.target || 'p1').filter(t => t.kind === 'pc').map(t => t.id).slice(0, m.target === 'both' ? 2 : 1);
@@ -182,7 +187,13 @@ function applyOne(state, m, rng, events, flags, actor) {
       events.push({ kind: 'system', icon: '🧭', text: `Location: ${state.world.locationName}`, quiet: true });
       break;
     }
-    case 'time': { advanceTime(state, clamp(num(m.hours), 0, 24 * 30), clamp(num(m.minutes), 0, 600)); if (m.weather) state.world.weather = clip(m.weather, 80); break; }
+    case 'time': {
+      const hrs = clamp(num(m.hours), 0, 24 * 30), mins = clamp(num(m.minutes), 0, 600);
+      const dayBefore = state.world.day; advanceTime(state, hrs, mins); if (m.weather) state.world.weather = clip(m.weather, 80);
+      events.push(...onDaysPassed(state, state.world.day - dayBefore, rng));
+      if (state.environment?.underwater && !state.combat) for (const pid of pcIds(state)) events.push(...breathTick(state, state.characters[pid], Math.round((hrs * 60 + mins) * 10)).map(e => ({ ...e, kind: 'system' })));
+      break;
+    }
     case 'remember': { const text = clip(m.text || m.note || m.desc, 300); if (text) flags.memories.push({ text, tags: clip(m.tags || '', 120), importance: clamp(num(m.importance, 1), 1, 3) }); break; }
     case 'secret': { const text = clip(m.text, 400); if (text) state.secrets.push({ id: slug(m.id) || uid('s'), text, revealed: false }); break; }
     case 'reveal_secret': { const s = state.secrets.find(x => x.id === m.id || x.id === slug(m.id)); if (s) { s.revealed = true; } break; }
@@ -217,13 +228,7 @@ function applyOne(state, m, rng, events, flags, actor) {
       }
       break;
     }
-    case 'ship': {
-      if (!state.ship) { state.ship = { name: clip(m.name || 'Unnamed Ship', 40), hp: clamp(num(m.hp, 100), 1, 1000), maxHp: clamp(num(m.hp, 100), 1, 1000), ac: clamp(num(m.ac, 15), 5, 25), speed: clip(m.speed || '4 mph', 20), crew: [], upgrades: [], cargo: [], note: clip(m.note || '', 200) }; events.push({ kind: 'system', icon: '⛵', text: `The party now commands the ${state.ship.name}!`, big: true }); break; }
-      const s = state.ship; if (m.name) s.name = clip(m.name, 40); if (m.hp != null) s.hp = clamp(num(m.hp), 0, s.maxHp); if (m.ac) s.ac = clamp(num(m.ac), 5, 25); if (m.speed) s.speed = clip(m.speed, 20); if (m.note) s.note = clip(m.note, 200);
-      if (m.text && m.kind === 'crew') { s.crew.push(clip(m.text, 60)); events.push({ kind: 'system', icon: '⛵', text: `${clip(m.text, 60)} joins the crew.` }); }
-      if (m.text && m.kind === 'upgrade') { s.upgrades.push(clip(m.text, 60)); if (m.amount) { s.maxHp += clamp(num(m.amount), 0, 200); s.hp += clamp(num(m.amount), 0, 200); } events.push({ kind: 'system', icon: '⛵', text: `Ship upgrade: ${clip(m.text, 60)}.` }); }
-      break;
-    }
+    case 'ship': { events.push(...shipOp(state, m, rng)); break; }
     case 'shop': {
       const items = (Array.isArray(m.items) ? m.items : []).slice(0, 24).map(x => { const def = ITEMS[x.key]; return def ? { id: uid('sh'), key: x.key, name: def.name, price: clamp(num(x.price, def.cost), 0, 100000), desc: def.desc || '' } : x.name ? { id: uid('sh'), name: clip(x.name, 50), price: clamp(num(x.price, 10), 0, 100000), desc: clip(x.desc || '', 200), magic: x.magic } : null; }).filter(Boolean);
       state.shop = { name: clip(m.name || 'Merchant', 50), items, buyRate: 0.5 }; events.push({ kind: 'system', icon: '🛒', text: `${state.shop.name} is open for business. Check your Inventory → Shop.` });
@@ -233,18 +238,22 @@ function applyOne(state, m, rng, events, flags, actor) {
     case 'rest': {
       const kind = m.kind === 'long' ? 'long' : 'short';
       if (state.combat) { flags.errors.push('cannot rest in combat'); break; }
+      const pre = beforeRest(state, kind, rng); events.push(...pre.events);
+      if (pre.blocked) { advanceTime(state, kind === 'long' ? 8 : 1); flags.rest = 'none'; break; }
       for (const pid of pcIds(state)) { const ch = state.characters[pid]; if (kind === 'long') longRest(ch); else shortRest(ch); }
-      advanceTime(state, kind === 'long' ? 8 : 1);
+      { const dayBefore = state.world.day; advanceTime(state, kind === 'long' ? 8 : 1); events.push(...onDaysPassed(state, state.world.day - dayBefore, rng)); }
+      if (kind === 'long') events.push(...afterLongRest(state, rng));
       state.restState = kind === 'short' ? { kind, until: Date.now() + 20 * 60 * 1000 } : null;
       state.shop = null;
       events.push({ kind: 'system', icon: kind === 'long' ? '🌙' : '☕', text: kind === 'long' ? 'Long rest complete: HP, spell slots and abilities restored.' : 'Short rest: spend Hit Dice from your character sheet to heal. Short-rest abilities recharged.', big: true });
       flags.rest = kind; break;
     }
     case 'chapter': { if (m.name || m.title) { state.world.chapter = clip(m.name || m.title, 80); events.push({ kind: 'system', icon: '📖', text: `Chapter: ${state.world.chapter}`, big: true }); } break; }
-    case 'environment': { if (typeof m.underwater === 'boolean') { state.environment.underwater = m.underwater; events.push({ kind: 'system', icon: m.underwater ? '🌊' : '🌤️', text: m.underwater ? 'You are now underwater: melee weapons other than daggers, javelins, shortswords, spears and tridents have disadvantage; hold your breath (1 + CON mod minutes).' : 'You surface into open air.' }); } if (m.light) state.environment.light = clip(m.light, 12); break; }
+    case 'environment': { if (typeof m.underwater === 'boolean') { const was = state.environment.underwater; state.environment.underwater = m.underwater; if (was !== m.underwater) for (const pid of pcIds(state)) resetBreath(state.characters[pid]); events.push({ kind: 'system', icon: m.underwater ? '🌊' : '🌤️', text: m.underwater ? 'You are now underwater: melee weapons other than daggers, javelins, shortswords, spears and tridents have disadvantage; hold your breath (1 + CON mod minutes).' : 'You surface into open air.' }); } if (m.region !== undefined) events.push(...setRegion(state, m.region)); if (m.light) state.environment.light = clip(m.light, 12); break; }
     case 'party_split': state.world.partySplit = !!m.value; break;
     case 'spend_slot': { const ch = state.characters[m.target]; if (ch) { const l = spendSlot(ch, clamp(num(m.level, 1), 1, 9)); if (l) events.push({ kind: 'system', icon: '✨', text: `${ch.name} expends a level ${l} spell slot.`, quiet: true }); } break; }
     case 'use_resource': { const ch = state.characters[m.target]; if (ch && m.key) useResource(ch, m.key, clamp(num(m.amount, 1), 1, 50)); break; }
+    case 'disease': { const ch = state.characters[m.target]; if (!ch) break; const d = slug(m.key || m.name || 'bluerot'); if (m.kind === 'cure') { if (cureDisease(ch, d)) events.push({ kind: 'system', icon: '💚', text: `${ch.name} is cured of ${d}.` }); } else if (!(ch.diseases || []).includes(d)) { ch.diseases = [...(ch.diseases || []), d]; events.push({ kind: 'system', icon: '🤢', text: `${ch.name} has contracted ${d}.` }); } break; }
     default: flags.errors.push('unknown op ' + m.op);
   }
 }

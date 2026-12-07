@@ -89,6 +89,9 @@ Pricing: https://developers.cloudflare.com/workers-ai/platform/pricing/ and http
 
 ## 6. Updates and local tests
 
+Upgrading: see [UPGRADE-1.3.md](UPGRADE-1.3.md) (and [UPGRADE-1.2.md](UPGRADE-1.2.md) if coming from 1.1). Just redeploy the Worker and the frontend; no Wrangler migration is needed.
+
+
 Worker changes: `powershell -ExecutionPolicy Bypass -File .\scripts\deploy-worker.ps1`. Frontend changes: `powershell -ExecutionPolicy Bypass -File .\scripts\deploy-frontend.ps1 -Message "Update game"`. Run both if necessary. Keep `.github`, `frontend` and `worker` together: the Worker imports the shared frontend rules engine. To rotate the campaign password, run `npx wrangler secret put ACCESS_CODE` in the worker folder.
 
 Unit tests: `cd worker; npm test` (no account or AI calls needed). Local demo: `powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1`. Open http://localhost:8080 and use http://localhost:8787 as server. `-RealAI` uses actual Workers AI and consumes account quota. Local Workers AI binding may require Cloudflare login even for the mock setup depending on Wrangler version; the unit tests do not. For existing original deployments, you can remove an obsolete Anthropic secret after verifying the new Worker (`npx wrangler secret delete ANTHROPIC_API_KEY`), but it is not used by the revised code.

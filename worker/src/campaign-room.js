@@ -1,7 +1,7 @@
 // One Durable Object per campaign: authoritative game state, WebSocket hub, AI DM orchestration.
 import { DurableObject } from 'cloudflare:workers';
 import { cryptoRng, randomToken, sha256, timingSafeEqual, json, today, clip, sleep } from './util.js';
-import { MIGRATIONS, newState, viewFor, STATE_VERSION } from './state.js';
+import { MIGRATIONS, newState, viewFor, STATE_VERSION, migrateState } from './state.js';
 import { runDM, summarize, recap, characterAssist, formatLogForPrompt, estimateCost, isMock } from './dm.js';
 import { applyMutations, awardXp, addItemTo, advanceTime } from './mutations.js';
 import { OPENING_SITUATION } from './campaign.js';
@@ -10,6 +10,9 @@ import * as C from '../../frontend/js/rules/combat.js';
 import { SPELLS } from '../../frontend/js/rules/spells.js';
 import { ITEMS } from '../../frontend/js/rules/items.js';
 import { RACES, SKILL_NAMES, ABILITY_NAMES, XP_LEVELS } from '../../frontend/js/rules/data.js';
+import { MANEUVERS } from '../../frontend/js/rules/expansions.js';
+import { SOURCES, OPTIONAL_RULES } from '../../frontend/js/rules/sources.js';
+import { playerShipAction, settleDiseases, regionOf } from './sea.js';
 
 const rng = cryptoRng;
 const DEBOUNCE_MS = 2500;
@@ -31,7 +34,7 @@ export class CampaignRoom extends DurableObject {
     for (; v < MIGRATIONS.length; v++) this.sql.exec(MIGRATIONS[v]);
     this.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES ('schema', ?)", String(v));
   }
-  load() { const row = this.sql.exec("SELECT v FROM kv WHERE k = 'state'").toArray()[0]; this.state = row ? JSON.parse(row.v) : null; if (this.state?.pendingActions?.length || this.state?.combat?.phase === 'initiative') this.ctx.storage.setAlarm(Date.now() + 3000); }
+  load() { const row = this.sql.exec("SELECT v FROM kv WHERE k = 'state'").toArray()[0]; this.state = row ? migrateState(JSON.parse(row.v)) : null; if (this.state?.pendingActions?.length || this.state?.combat?.phase === 'initiative') this.ctx.storage.setAlarm(Date.now() + 3000); }
   save() { if (!this.state) return; this.state.lastActivity = Date.now(); this.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES ('state', ?)", JSON.stringify(this.state)); }
   addLog(kind, data, { actor = null, vis = 'all' } = {}) {
     const ts = Date.now(); const cur = this.sql.exec('INSERT INTO log (ts, kind, actor, vis, data) VALUES (?, ?, ?, ?, ?) RETURNING id', ts, kind, actor, vis, JSON.stringify(data));
@@ -45,6 +48,7 @@ export class CampaignRoom extends DurableObject {
       else if (e.quiet && e.kind === 'move') continue;
       else this.addLog(e.kind === 'combat' ? 'combat' : 'system', e, { actor, vis: e.vis || 'all' });
     }
+    if (this.state) for (const e of settleDiseases(this.state, rng)) this.addLog('system', e, { actor });
   }
   recentLog(pid, limit = 80, before = null) {
     const rows = before ? this.sql.exec("SELECT * FROM log WHERE id < ? AND (vis = 'all' OR vis = ?) ORDER BY id DESC LIMIT ?", before, pid, limit).toArray()
@@ -87,7 +91,7 @@ export class CampaignRoom extends DurableObject {
     if (backup?.state) {
       this.state = { ...newState({ campaignId, code, hostName }), ...backup.state, campaignId, code };
       this.state.players = { p1: { ...(backup.state.players?.p1 || {}), name: clip(hostName || backup.state.players?.p1?.name || 'Player 1', 24), host: true, tokenHash: await sha256(token) }, p2: backup.state.players?.p2 ? { ...backup.state.players.p2, tokenHash: null, orphaned: true } : null };
-      this.state.pendingActions = []; this.state.pendingRolls = []; this.state.version = STATE_VERSION;
+      this.state.pendingActions = []; this.state.pendingRolls = []; migrateState(this.state); this.state.version = STATE_VERSION;
       for (const e of (backup.log || []).slice(-3000)) this.sql.exec('INSERT INTO log (ts, kind, actor, vis, data) VALUES (?, ?, ?, ?, ?)', e.ts || Date.now(), e.kind, e.actor || null, e.vis || 'all', JSON.stringify(e.data || {}));
       for (const m of (backup.memories || []).slice(-2000)) this.sql.exec('INSERT INTO memories (ts, kind, text, tags, importance) VALUES (?, ?, ?, ?, ?)', m.ts || Date.now(), m.kind || 'fact', String(m.text).slice(0, 400), m.tags || '', m.importance || 1);
       for (const r of (backup.reference || []).slice(0, 5000)) this.sql.exec('INSERT INTO reference (title, chunk, text, keywords) VALUES (?, ?, ?, ?)', r.title, r.chunk, r.text, r.keywords || '');
@@ -121,6 +125,7 @@ export class CampaignRoom extends DurableObject {
 
   exportCampaign(pid) {
     const st = JSON.parse(JSON.stringify(this.state)); for (const p of PLAYERS) if (st.players[p]) delete st.players[p].tokenHash;
+    if (!this.state.players[pid]?.host) for (const p of PLAYERS) if (p !== pid && st.characters?.[p]) { delete st.characters[p].dmNotes; delete st.characters[p].advancementPlan; }
     const log = this.sql.exec('SELECT ts, kind, actor, vis, data FROM log ORDER BY id').toArray().map(r => ({ ...r, data: JSON.parse(r.data) }));
     const memories = this.sql.exec('SELECT ts, kind, text, tags, importance FROM memories ORDER BY id').toArray();
     const reference = this.state.players[pid]?.host ? this.sql.exec('SELECT title, chunk, text, keywords FROM reference ORDER BY id').toArray() : [];
@@ -145,8 +150,8 @@ export class CampaignRoom extends DurableObject {
     const st = this.state; this.broadcast();
     if (st.started && !this.busy && Date.now() - (st.lastActivity || 0) > 6 * 3600e3 && Date.now() - (st.lastRecapAt || 0) > 6 * 3600e3 && st.chronicle) { st.lastRecapAt = Date.now(); this.queue.push({ type: 'recap' }); this.pump(); }
   }
-  async webSocketClose(ws, code) { this.closingWs = ws; try { ws.close(code === 1005 ? 1000 : code, 'bye'); } catch {} this.broadcast({ stateToo: true }); this.closingWs = null; }
-  async webSocketError() { this.broadcast(); }
+  async webSocketClose(ws, code) { this.closingWs = ws; try { ws.close(code === 1005 ? 1000 : code, 'bye'); } catch {} if (this.state) this.broadcast({ stateToo: true }); this.closingWs = null; }
+  async webSocketError() { if (this.state) this.broadcast(); }
 
   rateOk(pid, kind, max, windowMs) {
     const k = pid + ':' + kind; const now = Date.now(); const arr = (this.rate.get(k) || []).filter(t => now - t < windowMs);
@@ -194,7 +199,7 @@ export class CampaignRoom extends DurableObject {
         if (ch && st.started && !ch.dead) return { error: 'You already have a character in play.' };
         const rolled = st.rolledSets[pid]?.sets || null;
         const lvl = 1;
-        const v = E.validateCharacter({ ...msg.char, playerId: pid, rolledSets: rolled, inventory: [], level: lvl }, { level: lvl });
+        const v = E.validateCharacter({ ...msg.char, playerId: pid, rolledSets: rolled, inventory: [], level: lvl }, { level: lvl, settings: st.settings });
         if (!v.ok) return { error: v.errors.join(' ') };
         const fin = E.finalizeNewCharacter(v.ch); fin.autoReactions = true;
         if (st.started) { const others = Object.values(st.characters).filter(c => c && !c.dead && c.playerId !== pid); const target = Math.max(1, ...others.map(c => c.level)); fin.levelUpPending = target - 1; fin.xp = XP_LEVELS[target - 1] || 0; }
@@ -241,7 +246,7 @@ export class CampaignRoom extends DurableObject {
         const r = E.rollExpr(expr, rng, { allowNegative: true }); this.addLog('roll', { label: clip(msg.label || `Free roll ${expr}`, 60), expr, dice: r.dice, total: r.total, sides: r.dice[0]?.sides || 20, free: true }, { actor: pid }); return;
       }
       case 'combat': return this.combatAction(pid, msg.action || {});
-      case 'init_roll': { const r = C.rollInitiative(st, pid, rng); if (!r.ok) return { error: r.error }; this.logEvents(r.events, pid); if (!st.combat.pendingInit.length) { this.logEvents(C.beginCombat(st, rng)); this.afterCombatEvents(); } return; }
+      case 'init_roll': { const r = C.rollInitiative(st, pid, rng, { ambush: !!msg.ambush }); if (!r.ok) return { error: r.error }; this.logEvents(r.events, pid); if (!st.combat.pendingInit.length) { this.logEvents(C.beginCombat(st, rng)); this.afterCombatEvents(); } return; }
       case 'inv': return this.inventoryOp(pid, msg);
       case 'shop': return this.shopOp(pid, msg);
       case 'gold': { // transfer coins: to 'party' or other pid
@@ -256,16 +261,23 @@ export class CampaignRoom extends DurableObject {
       case 'hit_die': {
         if (!ch) return; if (!st.restState || st.restState.until < Date.now()) return { error: 'You can only spend Hit Dice during a short rest (ask the DM to rest).' };
         const r = E.spendHitDie(ch, rng); if (!r) return { error: 'No Hit Dice left (or you need to be stable/conscious).' };
+        if (regionOf(st)?.hitDieHalf) { const lose = Math.floor(r.heal / 2); ch.hp.cur = Math.max(0, ch.hp.cur - lose); r.heal -= lose; }
         this.addLog('roll', { label: `${ch.name} spends a Hit Die`, dice: r.roll.dice, total: r.heal, sides: r.roll.dice[0].sides, heal: r.heal }, { actor: pid }); return;
       }
-      case 'levelup': { if (!ch || !(ch.levelUpPending > 0)) return { error: 'No level-up available.' }; if (st.combat) return { error: 'Level up after combat.' }; const r = E.applyLevelUp(ch, msg.choices || {}, rng); if (!r.ok) return { error: r.error }; this.addLog('system', { text: `🎉 ${ch.name} is now level ${ch.level}! ${r.log.join(' • ')}`, big: true }, { actor: pid }); return; }
-      case 'inspiration_toggle': { if (!ch) return; ch.autoReactions = msg.autoReactions !== false; return; }
+      case 'ship': { const r = playerShipAction(st, pid, msg, rng); if (r.error) return { error: r.error }; this.logEvents(r.events, pid); return; }
+      case 'levelup': { if (!ch || !(ch.levelUpPending > 0)) return { error: 'No level-up available.' }; if (st.combat) return { error: 'Level up after combat.' }; const r = E.applyLevelUp(ch, msg.choices || {}, rng, st.settings); if (!r.ok) return { error: r.error }; this.addLog('system', { text: `🎉 ${ch.name} is now level ${ch.level}! ${r.log.join(' • ')}`, big: true }, { actor: pid }); return; }
+      case 'inspiration_toggle': { if (!ch) return; if (typeof msg.autoReactions === 'boolean') ch.autoReactions = msg.autoReactions; if (msg.autoManeuvers && typeof msg.autoManeuvers === 'object') for (const k of ['riposte', 'parry', 'brace']) if (typeof msg.autoManeuvers[k] === 'boolean') ch.autoManeuvers = { ...(ch.autoManeuvers || {}), [k]: msg.autoManeuvers[k] }; return; }
       case 'note': { st.personalNotes[pid] = clip(String(msg.text || ''), 8000); return; }
       case 'settings': {
         const s = st.settings; const allowed = { narration: ['short', 'medium', 'long'], difficulty: ['story', 'standard', 'hard'], tone: ['lighthearted', 'balanced', 'grim'], leveling: ['xp', 'milestone'], rules: ['beginner', 'traditional'] };
         const changed = [];
         for (const [k, opts] of Object.entries(allowed)) if (msg.settings?.[k] && opts.includes(msg.settings[k]) && s[k] !== msg.settings[k]) { s[k] = msg.settings[k]; changed.push(`${k}: ${s[k]}`); }
         for (const k of ['showDCs', 'combatNarration']) if (typeof msg.settings?.[k] === 'boolean' && s[k] !== msg.settings[k]) { s[k] = msg.settings[k]; changed.push(`${k}: ${s[k] ? 'on' : 'off'}`); }
+        if (msg.settings?.sources || msg.settings?.optional) {
+          if (!host) return { error: 'Only the host can change sourcebooks and optional rules.' };
+          for (const [k, v] of Object.entries(msg.settings.sources || {})) if (k in s.sources && k !== 'srd' && typeof v === 'boolean' && s.sources[k] !== v) { s.sources[k] = v; changed.push(`${SOURCES[k].short} ${v ? 'on' : 'off'}`); }
+          for (const [k, v] of Object.entries(msg.settings.optional || {})) if (k in s.optional && typeof v === 'boolean' && s.optional[k] !== v) { s.optional[k] = v; changed.push(`${OPTIONAL_RULES[k].name} ${v ? 'on' : 'off'}`); }
+        }
         if (changed.length) this.addLog('system', { text: `⚙️ ${name} changed settings — ${changed.join(', ')}` }, { actor: pid }); return;
       }
       case 'ref_add': {
@@ -308,7 +320,7 @@ export class CampaignRoom extends DurableObject {
       const other = Object.values(st.characters).find(c => c && c.playerId !== pid); if (other && !st.world.partySplit && !(ch.cls === 'paladin' && ch.level >= 6)) mod += E.paladinAura(other);
       if (E.hasEffect(ch, 'bless')) { const b = rng(4); mod += b; notes.push(`bless +${b}`); }
       if (req.ability === 'dex' && ch.cls === 'barbarian' && ch.level >= 2) adv = true;
-      if (ch.race === 'dwarf' && /poison/.test(reason)) adv = true;
+      if (E.racialSaveAdvantage(ch, { reason })) adv = true;
       if (ch.race === 'gnome' && ['int', 'wis', 'cha'].includes(req.ability) && /magic|spell|charm|illusion|enchant/.test(reason)) adv = true;
       if (ch.race === 'halfling' && /fear|fright/.test(reason)) adv = true;
       if (['elf', 'half_elf'].includes(ch.race) && /charm/.test(reason)) adv = true;
@@ -326,6 +338,9 @@ export class CampaignRoom extends DurableObject {
     const reliable = req.type === 'skill' && ch.cls === 'rogue' && ch.level >= 11 && d.skills[req.skill]?.prof;
     const r = E.rollD20(rng, { adv, dis, lucky: RACES[ch.race]?.lucky, reliable });
     let bonus = 0; if (opts.useBardic && ch.bardicDie) { bonus = E.rollExpr('1' + ch.bardicDie, rng).total; notes.push(`Bardic ${ch.bardicDie} +${bonus}`); ch.bardicDie = null; }
+    if (opts.maneuver && MANEUVERS[opts.maneuver]?.use && ['check', 'initiative'].includes(MANEUVERS[opts.maneuver].use) && req.type === 'skill' && (MANEUVERS[opts.maneuver].skills || []).includes(req.skill) && E.knowsManeuver(ch, opts.maneuver)) {
+      const sd = E.spendSuperiority(ch, rng); if (sd) { bonus += sd.value; notes.push(`${MANEUVERS[opts.maneuver].name} +${sd.value}`); }
+    }
     const total = r.kept + mod + bonus;
     const res = { id, player: pid, label, reason: req.reason, d20: r.rolls, kept: r.kept, mod: mod + bonus, total, mode: r.mode, sides: 20, crit: r.natural === 20, fumble: r.natural === 1, notes: [...notes, ...r.notes], auto };
     if (req.dc) { res.dc = req.dc; res.success = req.type === 'save' || req.type !== 'attack' ? total >= req.dc : undefined; }
@@ -432,8 +447,10 @@ export class CampaignRoom extends DurableObject {
     const st = this.state; const ch = st.characters[pid]; if (!ch) return; if (st.combat?.phase === 'active') return { error: 'Cast from the combat bar during combat.' };
     const sp = SPELLS[msg.spell]; if (!sp) return { error: 'Unknown spell.' };
     const can = E.castableSpells(ch); if (!(sp.l === 0 ? can.cantrips : can.leveled).includes(msg.spell)) return { error: 'That spell is not prepared/known.' };
-    let lvl = 0; const ritual = msg.ritual && sp.ritual;
-    if (sp.l > 0 && !ritual) { lvl = E.spendSlot(ch, Math.max(sp.l, +msg.level || sp.l)); if (!lvl) return { error: 'No spell slot of that level left.' }; }
+    let lvl = 0; const ritual = msg.ritual && sp.ritual; const rres = sp.l > 0 ? E.racialSpellResource(ch, msg.spell) : null; let racialNote = '';
+    if (rres && !ritual && msg.useRacial !== false && E.useResource(ch, rres.resource)) { lvl = sp.l; racialNote = ` using ${E.resourcesMax(ch)[rres.resource].name}${rres.note ? ' (' + rres.note + (ch.glamourForm ? ' Form: ' + clip(ch.glamourForm, 80) : '') + ')' : ''}`; }
+    else if (rres && !E.spellcasting(ch) && !ritual) return { error: `${E.resourcesMax(ch)[rres.resource].name} is spent until your next long rest.` };
+    else if (sp.l > 0 && !ritual) { lvl = E.spendSlot(ch, Math.max(sp.l, +msg.level || sp.l)); if (!lvl) return { error: 'No spell slot of that level left.' }; }
     if (sp.c) ch.concentration = { spell: msg.spell, name: sp.n, long: true };
     const target = st.characters[msg.target] || null;
     if (sp.m?.heal && sp.l > 0) {
@@ -444,7 +461,7 @@ export class CampaignRoom extends DurableObject {
     }
     if (sp.m?.temp && sp.m.self) { const r = E.rollExpr(sp.m.temp, rng); ch.hp.temp = Math.max(ch.hp.temp, r.total); this.addLog('system', { text: `✨ ${ch.name} casts ${sp.n} (+${r.total} temp HP).` }, { actor: pid }); return; }
     if (sp.m?.buff === 'mage_armor') { (target || ch).effects.push({ key: 'mage_armor', long: true }); this.addLog('system', { text: `✨ ${ch.name} casts Mage Armor${target && target !== ch ? ' on ' + target.name : ''}.` }, { actor: pid }); return; }
-    this.addLog('system', { text: `✨ ${ch.name} casts ${sp.n}${lvl ? ` (level ${lvl} slot)` : ritual ? ' as a ritual' : ''}${target ? ' on ' + target.name : ''}.` }, { actor: pid });
+    this.addLog('system', { text: `✨ ${ch.name} casts ${sp.n}${racialNote || (lvl ? ` (level ${lvl} slot)` : ritual ? ' as a ritual' : '')}${target ? ' on ' + target.name : ''}.` }, { actor: pid });
     st.pendingActions.push({ id: E.uid('a'), player: pid, mode: 'action', text: `[I cast ${sp.n}${target ? ' on ' + target.name : ''}${msg.note ? ' — ' + clip(msg.note, 200) : ''}. Slot handled. Resolve the effect.]`, ts: Date.now() });
     this.forceActions = true; this.pump();
   }

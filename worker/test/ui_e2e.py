@@ -25,7 +25,7 @@ async def wizard(p, name, use_ai=False):
     else:
         await p.get_by_text('Start building').click()
     await p.fill('#cname', name)
-    for i in range(14):
+    for i in range(20):
         h = await p.locator('h2').first.inner_text()
         if 'Review' in h: break
         if 'Skills' in h:

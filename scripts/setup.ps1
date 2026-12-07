@@ -22,6 +22,7 @@ Write-Host "Node $(node -v), npm $(npm -v), $(git --version)" -ForegroundColor G
 
 Step 'Installing Worker dependencies (wrangler)'
 Push-Location worker
+node src/content/ensure-book.mjs  # private book content is optional
 npm ci --no-fund --no-audit
 if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
 
